@@ -1,0 +1,49 @@
+{
+    "System": {
+        "OS": "Windows",
+        "OS_Release": "10",
+        "OS_Version": "10.0.19045",
+        "Architecture": "AMD64",
+        "Python_Version": "3.10.3",
+        "Python_Executable": "C:\\Users\\1\\PycharmProjects\\ManhwaHelperUI\\.venv\\Scripts\\python.exe",
+        "System_CUDA_NVCC": "Cuda compilation tools, release 11.8, V11.8.89"
+    },
+    "PyTorch_Environment": {
+        "Torch_Version": "2.6.0+cu124",
+        "Torch_CUDA_Compiled_Version": "12.4",
+        "Is_CUDA_Available": true,
+        "CUDNN_Version": 90100,
+        "GPU_Count": 1,
+        "Devices": [
+            {
+                "Name": "NVIDIA GeForce RTX 4070 SUPER",
+                "VRAM_Total_GB": 11.99,
+                "Compute_Capability": "8.9",
+                "Supports_FP8_Hardware": true,
+                "Multi_Processor_Count": 56
+            }
+        ],
+        "Torch_Arch_List": [
+            "sm_50",
+            "sm_60",
+            "sm_61",
+            "sm_70",
+            "sm_75",
+            "sm_80",
+            "sm_86",
+            "sm_90"
+        ],
+        "BF16_Supported": true
+    },
+    "Libraries": {
+        "transformers": "5.0.0.dev0",
+        "accelerate": "1.12.0",
+        "huggingface_hub": "1.3.3",
+        "tokenizers": "0.22.2",
+        "numpy": "1.26.4",
+        "opencv-python": "4.12.0.88",
+        "pillow": "12.0.0",
+        "bitsandbytes": "Not Installed",
+        "protobuf": "6.33.4"
+    }
+}

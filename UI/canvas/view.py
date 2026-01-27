@@ -1,5 +1,6 @@
 from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
-from PyQt6.QtGui import QPainter, QBrush, QColor, QPen, QKeySequence, QUndoStack, QPixmap, QPainterPath, QWheelEvent
+from PyQt6.QtGui import QPainter, QBrush, QColor, QPen, QKeySequence, QUndoStack, QPixmap, QPainterPath, QWheelEvent, \
+    QImageReader
 from PyQt6.QtCore import Qt, QRectF
 import os
 import cv2
@@ -10,6 +11,7 @@ from .enums import ToolMode
 from .items import BubbleItem
 from .commands import DeleteBubbleCommand, CreateBubbleCommand
 from utils.image_utils import save_training_crop
+from PIL import Image, ImageQt
 
 
 class EditorCanvas(QGraphicsView):
@@ -49,34 +51,45 @@ class EditorCanvas(QGraphicsView):
 
     def set_tool(self, mode: ToolMode):
         self.current_tool = mode
+
+        # Сбрасываем выделение при смене инструмента
         if self.selected_bubble:
             self.selected_bubble.set_editing(False)
             self.selected_bubble.setSelected(False)
             self.selected_bubble = None
             self.reset_interactive_mode()
 
+        # === FIX: Проверка на существование dimmer_item ===
+        if self.dimmer_item is None:
+            # Если диммера нет, пытаемся восстановить состояние (или просто игнорируем визуальную часть)
+            self.refresh_dimmer_state()
+            if self.dimmer_item is None:
+                return  # Если все еще нет, выходим во избежание краша
+
         if mode == ToolMode.VIEW:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.dimmer_item.setVisible(False)
-            for b in self.current_bubbles: b.set_interactive(False)
+            # Fix: View mode now shows dimmer and allows selection (read-only)
+            if self.dimmer_item: self.dimmer_item.setVisible(True)
+            self.refresh_dimmer_state()
+            for b in self.current_bubbles: b.set_interactive(True)
 
         elif mode == ToolMode.EDIT:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.dimmer_item.setVisible(True)
+            if self.dimmer_item: self.dimmer_item.setVisible(True)
             self.refresh_dimmer_state()
             for b in self.current_bubbles: b.set_interactive(True)
 
         elif mode == ToolMode.CREATE:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-            self.dimmer_item.setVisible(True)
+            if self.dimmer_item: self.dimmer_item.setVisible(True)
             self.refresh_dimmer_state()
             for b in self.current_bubbles: b.set_interactive(False)
 
         elif mode == ToolMode.SNIPER:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-            self.dimmer_item.setVisible(False)
+            if self.dimmer_item: self.dimmer_item.setVisible(False)
             self.refresh_dimmer_state()
             for b in self.current_bubbles: b.set_interactive(False)
 
@@ -87,18 +100,70 @@ class EditorCanvas(QGraphicsView):
         self.selected_bubble = None
         self.current_image_path = image_path
 
-        pixmap = QPixmap(image_path)
-        if pixmap.isNull(): return
+        self.image_item = None
+        self.dimmer_item = None
 
+        # Открываем через Pillow (лениво, память не жрет)
+        try:
+            pil_img = Image.open(image_path)
+        except Exception as e:
+            print(f"[Canvas] Error opening image: {e}")
+            return
+
+        w, h = pil_img.size
+        print(f"[Canvas] Loading image: {w}x{h}")
+
+        # Лимит текстуры (безопасно 8192, чтобы работало на всех GPU)
+        CHUNK_HEIGHT = 8192
+
+        if h > CHUNK_HEIGHT:
+            print(f"[Canvas] Image too tall ({h}px). Splitting into chunks...")
+
+            y_offset = 0
+            while y_offset < h:
+                # Определяем высоту текущего куска
+                current_chunk_h = min(h - y_offset, CHUNK_HEIGHT)
+
+                # Вырезаем кусок (crop в Pillow ленивый и быстрый)
+                box = (0, y_offset, w, y_offset + current_chunk_h)
+                chunk_pil = pil_img.crop(box)
+
+                # Конвертируем в QPixmap
+                # ВАЖНО: .convert("RGBA") нужен, чтобы цвета не поехали в Qt
+                qim = ImageQt.ImageQt(chunk_pil.convert("RGBA"))
+                chunk_pixmap = QPixmap.fromImage(qim)
+
+                # Добавляем на сцену
+                chunk_item = QGraphicsPixmapItem(chunk_pixmap)
+                chunk_item.setPos(0, y_offset)
+                chunk_item.setZValue(0)
+                self.scene.addItem(chunk_item)
+
+                if self.image_item is None:
+                    self.image_item = chunk_item
+
+                y_offset += CHUNK_HEIGHT
+
+                # Принудительно чистим память куска
+                del chunk_pil
+                del qim
+                del chunk_pixmap
+
+        else:
+            # Обычный режим (если картинка маленькая)
+            pixmap = QPixmap(image_path)
+            if not pixmap.isNull():
+                self.image_item = QGraphicsPixmapItem(pixmap)
+                self.image_item.setZValue(0)
+                self.scene.addItem(self.image_item)
+
+        # Настраиваем сцену
         margin = 3000
-        img_rect = QRectF(pixmap.rect())
-        self.scene.setSceneRect(img_rect.adjusted(-margin, -margin, margin, margin))
+        scene_rect = QRectF(0, 0, w, h)
+        self.scene.setSceneRect(scene_rect.adjusted(-margin, -margin, margin, margin))
 
-        self.image_item = QGraphicsPixmapItem(pixmap)
-        self.image_item.setZValue(0)
-        self.scene.addItem(self.image_item)
-
-        self.dimmer_item = QGraphicsRectItem(self.scene.sceneRect())
+        # Диммер
+        self.dimmer_item = QGraphicsRectItem(scene_rect)
         self.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 150)))
         self.dimmer_item.setPen(QPen(Qt.PenStyle.NoPen))
         self.dimmer_item.setZValue(5)
@@ -109,10 +174,17 @@ class EditorCanvas(QGraphicsView):
 
     def add_boxes(self, bubbles):
         """Добавляет список баблов на сцену"""
+        
+        current_view_scale = self.transform().m11()
+        
         for b in bubbles:
             item = BubbleItem(b, self)
             item.setZValue(10)
             self.scene.addItem(item)
+            
+            # Сразу применяем масштаб текста
+            item.update_label_scale(current_view_scale)
+            
             self.current_bubbles.append(item)
         self.refresh_dimmer_state()
 
@@ -144,7 +216,12 @@ class EditorCanvas(QGraphicsView):
             self.undo_stack.push(cmd)
         else:
             if item in self.current_bubbles: self.current_bubbles.remove(item)
+            
+            # Сброс визуала перед удалением
+            item.set_editing(False)
+            item.setSelected(False)
             self.scene.removeItem(item)
+            
             if self.selected_bubble == item:
                 self.selected_bubble = None
                 self.reset_interactive_mode()
@@ -157,7 +234,7 @@ class EditorCanvas(QGraphicsView):
 
     def refresh_dimmer_state(self):
         if not self.dimmer_item: return
-        if self.current_tool == ToolMode.VIEW or self.current_tool == ToolMode.SNIPER:
+        if self.current_tool == ToolMode.SNIPER:
             self.dimmer_item.setVisible(False)
             return
         else:
@@ -187,7 +264,7 @@ class EditorCanvas(QGraphicsView):
             self.dimmer_item.setPath(final_path)
 
     def on_item_clicked(self, item):
-        if self.current_tool != ToolMode.EDIT: return
+        if self.current_tool != ToolMode.EDIT and self.current_tool != ToolMode.VIEW: return
         if self.selected_bubble == item: return
 
         if self.selected_bubble:
@@ -197,7 +274,12 @@ class EditorCanvas(QGraphicsView):
 
         self.selected_bubble = item
         self.selected_bubble.setSelected(True)
-        self.selected_bubble.set_editing(True)
+        # В режиме VIEW мы только выделяем, но не включаем режим редактирования (ручки)
+        if self.current_tool == ToolMode.EDIT:
+            self.selected_bubble.set_editing(True)
+        else:
+            # В режиме VIEW только подсвечиваем, без ручек
+            self.selected_bubble.set_editing(False)
 
         for b in self.current_bubbles:
             if b != item:
@@ -256,9 +338,17 @@ class EditorCanvas(QGraphicsView):
 
     def wheelEvent(self, event: QWheelEvent):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            old_scale = self.transform().m11()
+            
             if event.angleDelta().y() > 0:
                 self.scale(self.zoom_factor, self.zoom_factor)
             else:
                 self.scale(1 / self.zoom_factor, 1 / self.zoom_factor)
+                
+            new_scale = self.transform().m11()
+            
+            # Обновляем размер текста во всех баблах
+            for bubble in self.current_bubbles:
+                bubble.update_label_scale(new_scale)
         else:
             super().wheelEvent(event)

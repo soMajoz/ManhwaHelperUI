@@ -1,5 +1,5 @@
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-                             QPushButton, QWidget, QScrollArea, QLineEdit, QGridLayout)
+                             QPushButton, QWidget, QScrollArea, QLineEdit, QGridLayout, QTextEdit)
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QPixmap, QImage, QFont
 import cv2
@@ -24,11 +24,13 @@ class ClickableImageLabel(QLabel):
         self.setStyleSheet(f"border: 3px solid {color}; border-radius: 5px;")
 
 
+from UI.canvas.consts import CLASS_NAMES
+
 class NestedValidationDialog(QDialog):
     def __init__(self, parent_img, bubbles, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Conflict Resolution")
-        self.resize(800, 600)
+        self.resize(900, 700)
         self.setStyleSheet("background-color: #2b2b2b; color: white;")
 
         # ВАЖНО: Делаем копию родительской картинки, чтобы отвязаться от внешних ссылок
@@ -42,10 +44,7 @@ class NestedValidationDialog(QDialog):
         # Хранилище для картинок, чтобы Python не удалил их
         self._keep_alive_images = []
 
-        self.classes = {
-            0: "Speech", 1: "Thought", 2: "Scream",
-            3: "System", 4: "Sound", 5: "Square"
-        }
+        self.classes = CLASS_NAMES
         self.init_ui()
 
     def init_ui(self):
@@ -110,15 +109,35 @@ class NestedValidationDialog(QDialog):
 
         lbl_cls = QLabel("Назначить тип:")
         layout.addWidget(lbl_cls)
-        cls_layout = QHBoxLayout()
+        
+        # Используем Grid Layout для кнопок, чтобы они влезали
+        cls_container = QWidget()
+        cls_grid = QGridLayout(cls_container)
+        cls_grid.setSpacing(5)
+        
         self.class_btns = []
+        row, col = 0, 0
+        max_cols = 5 # 5 кнопок в ряд
+        
         for cid, cname in self.classes.items():
-            btn = QPushButton(cname)
+            btn = QPushButton(f"{cname} ({cid})")
+            # Сохраняем ID класса прямо в кнопку, чтобы потом точно найти ее
+            btn._class_id = cid
             btn.setCheckable(True)
             btn.clicked.connect(lambda checked, cid=cid: self.select_class(cid))
-            cls_layout.addWidget(btn)
+            btn.setStyleSheet("""
+                QPushButton { background-color: #404040; color: white; border: 1px solid #555; padding: 5px; }
+                QPushButton:checked { background-color: #0078d7; border: 1px solid #0099ff; }
+            """)
+            cls_grid.addWidget(btn, row, col)
             self.class_btns.append(btn)
-        layout.addLayout(cls_layout)
+            
+            col += 1
+            if col >= max_cols:
+                col = 0
+                row += 1
+                
+        layout.addWidget(cls_container)
 
         btn_layout = QHBoxLayout()
         btn_cancel = QPushButton("Отмена (Оставить как есть)")
@@ -139,7 +158,9 @@ class NestedValidationDialog(QDialog):
     def select_class(self, class_id):
         self.selected_class_id = class_id
         for btn in self.class_btns:
-            btn.setChecked(btn.text() == self.classes.get(class_id, ""))
+            # Сравниваем ID напрямую, а не текст (чтобы избежать "Speech" in "Speech Background")
+            is_match = (getattr(btn, '_class_id', -999) == class_id)
+            btn.setChecked(is_match)
 
     def validate_and_accept(self):
         if self.selected_bubble_idx == -1: return
@@ -211,3 +232,17 @@ class TextCorrectionDialog(QDialog):
 
     def get_text(self):
         return self.edit_text.text()
+
+class ResultDialog(QDialog):
+    def __init__(self, title, text, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(600, 500)
+        layout = QVBoxLayout(self)
+        self.text_edit = QTextEdit()
+        self.text_edit.setPlainText(text)
+        self.text_edit.setReadOnly(True)
+        layout.addWidget(self.text_edit)
+        btn = QPushButton("Close")
+        btn.clicked.connect(self.accept)
+        layout.addWidget(btn)

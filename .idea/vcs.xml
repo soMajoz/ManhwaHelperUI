@@ -2,5 +2,7 @@
 <project version="4">
   <component name="VcsDirectoryMappings">
     <mapping directory="$PROJECT_DIR$" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/perplexity-mcp-zerver" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/unused/pororo" vcs="Git" />
   </component>
 </project>

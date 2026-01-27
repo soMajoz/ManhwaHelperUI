@@ -1,0 +1,58 @@
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791756, "location": "UI/main_window.py", "message": "MainWindow.__init__ started", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791760, "location": "UI/main_window.py", "message": "Initializing PhotoshopClient...", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791761, "location": "utils/ps_bridge.py", "message": "PhotoshopClient connecting via win32", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791767, "location": "utils/ps_bridge.py", "message": "Photoshop connected", "data": {"version": "27.2.0"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791767, "location": "UI/main_window.py", "message": "PhotoshopClient initialized", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791768, "location": "UI/main_window.py", "message": "Initializing OCRHandler...", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399791768, "location": "utils/ocr.py", "message": "Initializing OCRHandler", "data": {"lang": "korean", "use_gpu": true}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399801079, "location": "utils/ocr.py", "message": "PaddleOCR initialized successfully", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399801080, "location": "UI/main_window.py", "message": "OCRHandler initialized", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399801137, "location": "UI/main_window.py", "message": "MainWindow initialized successfully", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399814617, "location": "UI/main_window.py", "message": "start_scan() called", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399814851, "location": "UI/workers.py", "message": "ScanWorker thread started", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399814851, "location": "utils/ps_bridge.py", "message": "PhotoshopClient connecting via win32", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399814854, "location": "utils/ps_bridge.py", "message": "Photoshop connected", "data": {"version": "27.2.0"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399814854, "location": "utils/ps_bridge.py", "message": "save_temp_view: C:\\Users\\1\\PycharmProjects\\ManhwaHelperUI\\temp_scan.png", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399819713, "location": "utils/ps_bridge.py", "message": "save_temp_view: success", "data": {}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399826150, "location": "UI/workers.py", "message": "Detection finished", "data": {"bubbles_count": 20}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399826151, "location": "UI/main_window.py", "message": "on_scan_finished() called", "data": {"bubbles_count": 20, "path": "C:\\Users\\1\\PycharmProjects\\ManhwaHelperUI\\temp_scan.png"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399826371, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(324, 464, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399827877, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "HO WOLO BON4MI BMELIAACA KOPOAE"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399827881, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(333, 439, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399827997, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "6 OHdBVKEd P9A\ub2c8 IPOPEKMBAIO MOHCTPOB"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399827998, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(329, 435, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828076, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "PA3YMEETC9 BCEX OCTAHOBMTE HE O MHE NONIPOCTY CWAAM"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828076, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(330, 423, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828146, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "HW EIAO HMKAK EE HE OCTAHOBMTL C HACKOKA"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828146, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(323, 415, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828191, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "KOMAHAUP OSOPOTHEA APMMA AIOHAPA?"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828192, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(291, 402, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828246, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "O\ub2c8 MEPE KPAMHEN B OAMHOUKY"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828246, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(302, 385, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828295, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "YCNELIHO B CAEPKMBAAA EPMYHTAHAA"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828296, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(294, 388, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828366, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "HO HA PA3 LOLE TAM - OKA3AAACE 'BIWE [AHTCKA9"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828367, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(298, 363, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828413, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "B OELEM KAK 4 BCEr AA"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828413, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(294, 356, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828454, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "HO BCE PABHO 6 TONLITAAACE"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828455, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(284, 368, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828496, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "HET CHAAAAA BCE NONYAANOCE"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828497, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(290, 356, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828560, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "KAK MOXET OA\uc5d0H 4ENOBEK CAEP- TAKYIO KMBATE TPOMAAMHY?"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828561, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(264, 369, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828612, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "KOTOPRIE RRITAOTC9 BUIEPATLC9 HAPYKY"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828613, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(271, 355, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828686, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "3HALMT TI HE CMOTAA 4 69\ud06cl COXKPA- AM?"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828687, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(266, 339, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828733, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "6 TLITAAACE OCTAHOBMTL EETAELA"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828733, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(254, 337, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828774, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "OHA BPET *E AA? *E? NPABAA"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828774, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(250, 317, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828814, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "BON4MN KOPOAE 9T0"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828814, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(235, 296, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828863, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "AA TI 4 XOPOILIO OCBE- AOMAEH"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828864, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(208, 286, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828911, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "'OHOB"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828911, "location": "utils/ocr.py", "message": "detect_text called", "data": {"shape": "(181, 244, 3)"}}
+{"sessionId": "debug-session", "runId": "run1", "timestamp": 1767399828941, "location": "utils/ocr.py", "message": "PaddleOCR result", "data": {"text": "A-A"}}

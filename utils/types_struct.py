@@ -1,18 +1,150 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional, List, Dict, Any
+
 
 @dataclass
 class BubbleData:
-    id: int          # Уникальный ID для отслеживания в UI
-    class_id: int    # ID класса (0 - speech, 1 - thought и т.д.)
-    class_name: str  # Имя класса ('speech', 'scream')
-    x: int           # Координата X (левый верхний угол)
-    y: int           # Координата Y (левый верхний угол)
-    w: int           # Ширина
-    h: int           # Высота
-    confidence: float # Уверенность модели
-    text_content: str = "" # Задел на будущее (для OCR)
+    """
+    Основная структура для хранения данных о баббле (пузыре текста).
+    Версия: Advanced Styles (Float Precision + Glow Spread + Gradient Angle)
+    """
 
+    # === БАЗОВАЯ ИНФОРМАЦИЯ ===
+    id: int  # Уникальный идентификатор
+    class_id: int  # ID класса (0-9)
+    class_name: str  # Имя класса (speech, thought, etc)
+
+    # === ГЕОМЕТРИЯ ===
+    x: int  # X координата (пиксели)
+    y: int  # Y координата (пиксели)
+    w: int  # Ширина (пиксели)
+    h: int  # Высота (пиксели)
+
+    # === УВЕРЕННОСТЬ ДЕТЕКЦИИ ===
+    confidence: float = 1.0  # 0.0-1.0 (от YOLO)
+
+    # === ТЕКСТ И ВАЛИДАЦИЯ ===
+    text_content: str = ""  # Распознанный или загруженный текст
+    text_validated: bool = False  # Был ли текст валидирован через LLM
+    font_family: str = "Arial"  # Семейство шрифта
+
+    # === ОБНАРУЖЕННЫЕ СТИЛИ (High Precision) ===
+
+    # Основной цвет текста
+    text_color: str = "#000000"  # Hex-код
+
+    # ОБВОДКА (Stroke)
+    stroke_enabled: bool = False
+    stroke_color: str = "#FFFFFF"
+    stroke_width: float = 0.0  # Float для точности (OpenCV subpixel)
+    stroke_opacity: float = 100.0  # 0.0 - 100.0
+
+    # ВНЕШНЕЕ СВЕЧЕНИЕ (Glow/Halo)
+    glow_enabled: bool = False
+    glow_color: str = "#000000"
+    glow_size: float = 0.0  # Размер (Blur Radius) в px
+    glow_spread: float = 0.0  # Размах (Choke) в % (0-100)
+    glow_opacity: float = 100.0  # Прозрачность
+
+    # ГРАДИЕНТ (Gradient Overlay)
+    gradient_enabled: bool = False
+    gradient_color1: str = "#000000"  # Верхний/Левый цвет
+    gradient_color2: str = "#FFFFFF"  # Нижний/Правый цвет
+    gradient_angle: float = 90.0  # Угол (Float для точности)
+    gradient_opacity: float = 100.0  # Прозрачность градиента
+
+    # === МЕТАИНФОРМАЦИЯ ===
+    notes: str = ""  # Пользовательские заметки
+    processed: bool = False  # Был ли обработан
+
+    def __repr__(self) -> str:
+        return (f"BubbleData(id={self.id}, class={self.class_name}, "
+                f"pos=({self.x},{self.y}), size={self.w}x{self.h}, "
+                f"text='{self.text_content[:15]}...', "
+                f"stroke={self.stroke_enabled}({self.stroke_width:.1f}px), "
+                f"grad={self.gradient_enabled})")
+
+    def to_dict(self) -> dict:
+        """Конвертирует в словарь для JSON сохранения"""
+        return {
+            'id': self.id,
+            'class_id': self.class_id,
+            'class_name': self.class_name,
+            'x': self.x, 'y': self.y, 'w': self.w, 'h': self.h,
+            'confidence': self.confidence,
+            'text_content': self.text_content,
+            'text_validated': self.text_validated,
+            'font_family': self.font_family,
+
+            # Styles
+            'text_color': self.text_color,
+            'stroke_enabled': self.stroke_enabled,
+            'stroke_color': self.stroke_color,
+            'stroke_width': self.stroke_width,
+            'stroke_opacity': self.stroke_opacity,
+
+            'glow_enabled': self.glow_enabled,
+            'glow_color': self.glow_color,
+            'glow_size': self.glow_size,
+            'glow_spread': self.glow_spread,
+            'glow_opacity': self.glow_opacity,
+
+            'gradient_enabled': self.gradient_enabled,
+            'gradient_color1': self.gradient_color1,
+            'gradient_color2': self.gradient_color2,
+            'gradient_angle': self.gradient_angle,
+            'gradient_opacity': self.gradient_opacity,
+
+            'notes': self.notes,
+            'processed': self.processed,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> 'BubbleData':
+        """Восстанавливает объект из словаря, обрабатывая отсутствующие поля"""
+        # Фильтруем ключи, чтобы не сломаться об старые JSON без новых полей
+        valid_keys = cls.__annotations__.keys()
+        filtered_data = {k: v for k, v in data.items() if k in valid_keys}
+        return cls(**filtered_data)
+
+    def update_from_style_detector(self, styles: Dict[str, Any]):
+        """
+        Обновляет поля на основе вывода StyleDetector.
+        styles: словарь, возвращаемый detect_styles()
+        """
+        # Text
+        self.text_color = styles.get("text_color", "#000000")
+
+        # Stroke
+        st = styles.get("stroke", {})
+        if st.get("enabled", False):
+            self.stroke_enabled = True
+            self.stroke_color = st.get("color", "#FFFFFF")
+            self.stroke_width = float(st.get("width", 0.0))
+
+        # Glow
+        gl = styles.get("glow", {})
+        if gl.get("enabled", False):
+            self.glow_enabled = True
+            self.glow_color = gl.get("color", "#FFFFFF")
+            self.glow_size = float(gl.get("size", 0.0))
+            self.glow_spread = float(gl.get("spread", 0.0))
+
+        # Gradient
+        gr = styles.get("gradient", {})
+        if gr.get("enabled", False):
+            self.gradient_enabled = True
+            self.gradient_angle = float(gr.get("angle", 90.0))
+            cols = gr.get("colors", [])
+            if len(cols) >= 2:
+                self.gradient_color1 = cols[0]
+                self.gradient_color2 = cols[1]
+
+    # Совместимость со старым именем свойства
     @property
-    def rect(self):
-        """Возвращает кортеж для удобства отрисовки в Qt"""
-        return (self.x, self.y, self.w, self.h)
+    def glow_blur_radius(self) -> float:
+        return self.glow_size
+
+    @glow_blur_radius.setter
+    def glow_blur_radius(self, value: float):
+        self.glow_size = float(value)

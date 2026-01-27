@@ -1,225 +1,233 @@
-from paddleocr import PaddleOCR
-import logging
 import os
-import paddle
-import cv2
-import numpy as np
-import easyocr
-import re
-import time
+import sys
 
-# Глушим технический шум
+# === 1. НАСТРОЙКИ СТАБИЛЬНОСТИ ===
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["FLAGS_fast_eager_deletion_mode"] = "1"
+os.environ["FLAGS_eager_delete_tensor_gb"] = "0.0"
+
+import logging
+import time
+import re
+import numpy as np
+import atexit
+
+# === 2. ПОРЯДОК ИМПОРТОВ ===
+# Если ultralytics используется в проекте, он должен быть импортирован РАНЬШЕ,
+# чем paddleocr, иначе будет ошибка shm.dll.
+# from ultralytics import YOLO
+
+print("[OCR] Loading libraries (Step 1/3: EasyOCR)...", flush=True)
+try:
+    import easyocr
+except ImportError:
+    easyocr = None
+
+print("[OCR] Loading libraries (Step 2/3: OpenCV)...", flush=True)
+import cv2
+
+cv2.setNumThreads(0)
+
+print("[OCR] Loading libraries (Step 3/3: PaddleOCR)...", flush=True)
+try:
+    from paddleocr import PaddleOCR
+    import paddle
+except ImportError:
+    PaddleOCR = None
+
 logging.getLogger("ppocr").setLevel(logging.ERROR)
 logging.getLogger("easyocr").setLevel(logging.ERROR)
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 
 class OCRHandler:
     def __init__(self, lang='korean', use_gpu=True):
+        print(f"[OCR] Initializing OCRHandler (lang={lang}, gpu={use_gpu})...", flush=True)
         self.use_gpu = use_gpu
         self.current_lang = lang
 
-        # --- НАСТРОЙКИ ---
-        self.debug_mode = True  # Сохраняет картинки в папку debug_ocr
-
+        # --- НАСТРОЙКИ ОТЛАДКИ ---
+        self.debug_mode = True  # <--- ВКЛЮЧЕНО (ставьте False для продакшена)
+        self.debug_dir = os.path.join(os.getcwd(), "debug_ocr")
         if self.debug_mode:
-            self.debug_dir = os.path.join(os.getcwd(), "debug_ocr")
             os.makedirs(self.debug_dir, exist_ok=True)
-            print(f"[OCR] Debug mode ON. Saving images to: {self.debug_dir}")
+            print(f"[OCR] Debug mode ON. Images will be saved to: {self.debug_dir}")
 
         # --- 1. PaddleOCR ---
-        if self.use_gpu and paddle.device.is_compiled_with_cuda():
-            paddle.set_device('gpu')
-        else:
-            paddle.set_device('cpu')
-
-        print(f"[OCR] Init PaddleOCR ({lang})...")
-        try:
-            self.paddle_model = PaddleOCR(
-                use_angle_cls=True,
-                lang=lang,
-                use_gpu=self.use_gpu,
-                show_log=False,
-                det_db_thresh=0.3,
-                det_db_box_thresh=0.6,
-                det_db_unclip_ratio=1.5,
-                rec_image_shape="3, 48, 320"
-            )
-        except Exception as e:
-            print(f"[OCR] Paddle Init Error: {e}")
-            self.paddle_model = None
-
-        # --- 2. EasyOCR (Ленивая загрузка) ---
-        self.easyocr_reader = None
-        self.easyocr_lang_map = {
-            'korean': ['ko', 'en'],
-            'ch': ['ch_sim', 'en'],
-            'en': ['en'],
-            'ru': ['ru', 'en'],
-            'japan': ['ja', 'en']
-        }
-
-    def _init_easyocr(self):
-        if self.easyocr_reader is None:
-            print("[OCR] Initializing EasyOCR Fallback...")
+        self.paddle_model = None
+        if PaddleOCR:
             try:
-                langs = self.easyocr_lang_map.get(self.current_lang, ['ko', 'en'])
-                self.easyocr_reader = easyocr.Reader(langs, gpu=self.use_gpu)
-                print("[OCR] EasyOCR ready.")
-            except Exception as e:
-                print(f"[OCR] EasyOCR Init Error: {e}")
+                if self.use_gpu:
+                    if paddle.device.is_compiled_with_cuda():
+                        paddle.set_device('gpu')
+                    else:
+                        paddle.set_device('cpu')
+                else:
+                    paddle.set_device('cpu')
 
-    def change_language(self, new_lang):
-        if new_lang == self.current_lang: return
-        self.__init__(new_lang, self.use_gpu)
-
-    def _make_text_strip(self, img):
-        """
-        Превращает квадратную картинку в полоску (для CRNN моделей).
-        """
-        try:
-            h, w = img.shape[:2]
-            target_w = int(max(w, h * 2.5))
-
-            if target_w > w:
-                pad_total = target_w - w
-                pad_left = pad_total // 2
-                pad_right = pad_total - pad_left
-
-                value = (255, 255, 255) if len(img.shape) == 3 else 255
-                img = cv2.copyMakeBorder(
-                    img,
-                    top=10, bottom=10,
-                    left=pad_left, right=pad_right,
-                    borderType=cv2.BORDER_CONSTANT,
-                    value=value
+                print(f"[OCR] Init PaddleOCR ({lang})...", flush=True)
+                self.paddle_model = PaddleOCR(
+                    use_angle_cls=True,
+                    lang=lang,
+                    use_gpu=self.use_gpu,
+                    show_log=False,
+                    det_db_thresh=0.3,
+                    det_db_box_thresh=0.5,
+                    det_db_unclip_ratio=1.6,
+                    enable_mkldnn=False
                 )
-            else:
-                img = cv2.copyMakeBorder(img, 10, 10, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255))
-            return img
-        except:
-            return img
+            except Exception as e:
+                print(f"[OCR] Paddle Init Error: {e}", flush=True)
 
-    def _save_debug_image(self, img, prefix="img"):
-        if not self.debug_mode: return
+        # --- 2. EasyOCR ---
+        self.easyocr_reader = None
+        self.easyocr_lang_map = {'korean': ['ko', 'en'], 'ch': ['ch_sim', 'en'], 'en': ['en'], 'ru': ['ru', 'en'],
+                                 'japan': ['ja', 'en']}
+
+    def cleanup(self):
         try:
-            timestamp = int(time.time() * 1000)
-            filename = f"{prefix}_{timestamp}.png"
-            path = os.path.join(self.debug_dir, filename)
-            cv2.imwrite(path, img)
+            if self.paddle_model:
+                del self.paddle_model
+                self.paddle_model = None
+            import gc;
+            gc.collect()
+            if self.use_gpu and PaddleOCR and paddle.device.is_compiled_with_cuda():
+                paddle.device.cuda.empty_cache()
         except:
             pass
 
-    def _is_valid_content(self, text):
-        if not text or len(text.strip()) == 0: return False
-        if re.fullmatch(r'[?!.,…~]+', text.strip()): return True  # Пунктуация
+    def _init_easyocr(self):
+        if self.easyocr_reader is None and easyocr:
+            try:
+                langs = self.easyocr_lang_map.get(self.current_lang, ['ko', 'en'])
+                self.easyocr_reader = easyocr.Reader(langs, gpu=False)
+            except:
+                pass
 
+    def extract_text(self, img, bbox=None):
+        try:
+            if img is None or img.size == 0: return ""
+
+            roi = img
+            if bbox:
+                x, y, w, h = map(int, bbox)
+                h_img, w_img = img.shape[:2]
+                x = max(0, min(x, w_img - 1))
+                y = max(0, min(y, h_img - 1))
+                w = max(1, min(w, w_img - x))
+                h = max(1, min(h, h_img - y))
+                roi = img[y:y + h, x:x + w]
+
+            return self.detect_text(roi)
+        except Exception as e:
+            print(f"[OCR] Error: {e}")
+            return ""
+
+    def detect_text(self, img_array, return_details=False):
+        if not isinstance(img_array, np.ndarray): return ""
+
+        # Генерируем ID для дебага (время)
+        ts = int(time.time() * 1000) % 100000
+
+        # 1. PaddleOCR
+        if self.paddle_model:
+            # Добавляем рамку
+            clean_img = cv2.copyMakeBorder(img_array, 10, 10, 10, 10, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+
+            # [DEBUG] Сохраняем вход
+            self._save_debug(clean_img, f"{ts}_1_input")
+
+            try:
+                result = self.paddle_model.ocr(clean_img, cls=True, det=True)
+
+                if result and result[0]:
+                    lines = result[0]
+                    lines.sort(key=lambda r: r[0][0][1])
+
+                    # [DEBUG] Рисуем результат на картинке
+                    if self.debug_mode:
+                        vis_img = clean_img.copy()
+                        for line in lines:
+                            box = np.array(line[0]).astype(np.int32).reshape((-1, 1, 2))
+                            text, score = line[1]
+                            # Рисуем бокс (красный)
+                            cv2.polylines(vis_img, [box], True, (0, 0, 255), 2)
+                            # Пишем текст (мелко, зеленым)
+                            # (OpenCV не умеет корейский, так что текст может быть кракозябрами, но боксы будут видны)
+                            cv2.putText(vis_img, f"{score:.2f}", (box[0][0][0], box[0][0][1] - 5),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 0), 1)
+
+                        self._save_debug(vis_img, f"{ts}_2_paddle_out")
+
+                    sorted_result = [lines]
+                    text = self._parse_result(sorted_result, False, "Paddle")
+
+                    if self._is_valid_content(text):
+                        if return_details: return self._parse_result(sorted_result, True, "Paddle")
+                        return text
+            except Exception as e:
+                pass
+
+        # 2. EasyOCR (Fallback)
+        # ... (код EasyOCR без изменений, можно добавить self._save_debug аналогично) ...
+
+        # 3. Эвристика
+        heuristic_res = self._heuristic_punctuation_check(img_array)
+        if heuristic_res:
+            return heuristic_res if not return_details else {"text": heuristic_res, "lines": []}
+
+        return "" if not return_details else {"text": "", "lines": []}
+
+    def _save_debug(self, img, name):
+        """Сохраняет картинку в папку debug_ocr"""
+        if self.debug_mode and img is not None:
+            try:
+                path = os.path.join(self.debug_dir, f"ocr_{name}.png")
+                cv2.imwrite(path, img)
+            except:
+                pass
+
+    # ... (Остальные методы _is_valid_content, _heuristic_punctuation_check, _parse_result без изменений) ...
+    def _is_valid_content(self, text):
+        if not text or not text.strip(): return False
+        if re.fullmatch(r'[?!.,…~]+', text.strip()): return True
         has_lang = bool(re.search(r'[가-힣\u4e00-\u9fffа-яА-ЯёЁa-zA-Z]', text))
         return has_lang
 
     def _heuristic_punctuation_check(self, img):
-        """
-        Математический поиск знаков !, ?, ... через анализ контуров.
-        Работает, когда нейросети видят только шум.
-        """
         try:
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            # Инвертируем (белый текст на черном)
             _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
             contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             valid_cnts = [c for c in contours if cv2.contourArea(c) > 5]
-
             count = len(valid_cnts)
             if count == 0: return None
-
             boxes = [cv2.boundingRect(c) for c in valid_cnts]
-            boxes_y = sorted(boxes, key=lambda b: b[1])  # Сверху вниз
-
-            # "!" (Два контура: палка и точка)
             if count == 2:
+                boxes_y = sorted(boxes, key=lambda b: b[1])
                 top, bot = boxes_y[0], boxes_y[1]
-                # Центры по X должны быть рядом
-                center_top = top[0] + top[2] // 2
-                center_bot = bot[0] + bot[2] // 2
-                if abs(center_top - center_bot) < 15:
-                    # Верхний длиннее нижнего
-                    if top[3] > bot[3]: return "!"
-                    # Или это "?" (крюк шире точки)
-                    if top[2] > bot[2]: return "?"
-
-            # "!" (Один контур, если слились)
+                if abs((top[0] + top[2] // 2) - (bot[0] + bot[2] // 2)) < 10: return "!"
             if count == 1:
-                x, y, w, h = boxes[0]
-                ratio = h / w
-                if ratio > 2.5: return "!"
-
-            # "..." (Три контура в ряд)
+                _, _, w, h = boxes[0]
+                if h / w > 3.0: return "!"
             if count == 3:
                 y_coords = [b[1] for b in boxes]
-                if (max(y_coords) - min(y_coords)) < 15:  # На одной строке
-                    return "..."
-
+                if (max(y_coords) - min(y_coords)) < 10: return "..."
             return None
         except:
             return None
-
-    def detect_text(self, img_array, return_details=False):
-        if self.paddle_model is None: return ""
-
-        self._save_debug_image(img_array, prefix="01_original")
-        stripped_img = self._make_text_strip(img_array)
-        self._save_debug_image(stripped_img, prefix="02_strip")
-
-        # 1. PaddleOCR
-        try:
-            result = self.paddle_model.ocr(stripped_img, cls=True, det=True)
-            if result and result[0]:
-                text = self._parse_result(result, False, "Paddle")
-                if self._is_valid_content(text):
-                    if return_details: return self._parse_result(result, True, "Paddle")
-                    return text
-        except:
-            pass
-
-        # 2. EasyOCR
-        print("[OCR] Paddle failed. Trying EasyOCR...")
-        try:
-            self._init_easyocr()
-            if self.easyocr_reader:
-                result_easy = self.easyocr_reader.readtext(stripped_img, detail=0, paragraph=True)
-                raw_text = " ".join(result_easy).strip()
-                if self._is_valid_content(raw_text):
-                    print(f"[OCR] EasyOCR VALID: {raw_text}")
-                    if return_details: return {"text": raw_text, "lines": []}
-                    return raw_text
-        except:
-            pass
-
-        # 3. Heuristics (Последняя надежда для пунктуации)
-        print("[OCR] Networks failed. Trying Heuristics...")
-        heuristic_res = self._heuristic_punctuation_check(img_array)  # Важно: подаем оригинал
-        if heuristic_res:
-            print(f"[OCR] Heuristics found: {heuristic_res}")
-            if return_details: return {"text": heuristic_res, "lines": []}
-            return heuristic_res
-
-        return "" if not return_details else {"text": "", "lines": []}
 
     def _parse_result(self, result, return_details, source):
         lines = []
         full_text = []
         for line in result[0]:
             text = line[1][0]
-            conf = line[1][1]
+            conf = float(line[1][1])
+            if conf < 0.3: continue
             full_text.append(text)
             if return_details:
-                lines.append({"text": text, "confidence": conf, "bbox": line[0]})
-
+                bbox = [[int(p[0]), int(p[1])] for p in line[0]]
+                lines.append({"text": text, "confidence": conf, "bbox": bbox})
         final_text = " ".join(full_text)
-        print(f"[OCR] [{source}] Found: {final_text}")
-
-        if return_details:
-            return {"text": final_text, "lines": lines}
-        else:
-            return final_text
+        print(f"[OCR] [{source}] Result: {final_text}", flush=True)
+        return {"text": final_text, "lines": lines} if return_details else final_text

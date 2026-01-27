@@ -1,56 +1,232 @@
-import photoshop.api as ps
 import os
-from .types_struct import BubbleData
+import tempfile
+import win32com.client as win32
+from typing import Optional, Tuple
+import uuid
+from utils.text_utils import TextUtils
+
+try:
+    import photoshop.api as ps
+except ImportError:
+    ps = None
 
 
 class PhotoshopClient:
+    """
+    Клиент для Photoshop.
+    Версия: FINAL PRODUCTION (Fixed Units: Force Pixels)
+    """
+
     def __init__(self):
+        self.app = None
         try:
-            self.app = ps.Application()
-            _ = self.app.name  # Проверка коннекта
-            print(f"Connected to: {self.app.name}")
+            self.app = win32.GetObject(None, "Photoshop.Application")
+            print(f"[PS] Connected via win32com: {self.app.Version}")
         except Exception as e:
-            print(f"Ошибка подключения к Photoshop: {e}")
-            self.app = None
+            print(f"[ERROR] Failed to connect to Photoshop: {e}")
+
+    def _verify_connection(self):
+        try:
+            return bool(self.app.Name) if self.app else False
+        except:
+            return False
 
     def prepare_environment(self):
         if not self.app: return
         try:
-            self.app.preferences.rulerUnits = ps.Units.Pixels
-            self.app.preferences.typeUnits = ps.TypeUnits.Pixels
+            # Пытаемся выставить пиксели глобально, но надежнее использовать UnitValue в JSX
+            self.app.preferences.rulerUnits = 1  # Pixels
+            self.app.preferences.typeUnits = 1  # Pixels
         except:
             pass
 
-    def create_export_group(self, name="new"):
-        """Создает группу (папку) и возвращает её ИМЯ (строку)"""
+    def _hex_to_rgb(self, hex_str: str) -> Tuple[int, int, int]:
+        try:
+            if not hex_str: return (0, 0, 0)
+            hex_str = hex_str.lstrip('#')
+            if len(hex_str) != 6: return (0, 0, 0)
+            return tuple(int(hex_str[i:i + 2], 16) for i in (0, 2, 4))
+        except:
+            return (0, 0, 0)
+
+    def _run_jsx(self, jsx_code: str):
+        try:
+            fd, path = tempfile.mkstemp(suffix=".jsx", text=True)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(jsx_code)
+            self.app.DoJavaScriptFile(path, [], 1)
+            try:
+                os.remove(path)
+            except:
+                pass
+        except Exception as e:
+            print(f"[ERROR] JSX Execution Failed: {e}")
+
+    # =========================================================================
+    # ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
+    # =========================================================================
+
+    def get_document_count(self) -> int:
+        return len(self.app.documents) if self.app else 0
+
+    def activate_document_by_index(self, index_1_based: int) -> bool:
+        if not self.app: return False
+        try:
+            # Получаем документы в том порядке, в котором их отдает Photoshop
+            # (обычно это порядок открытия или вкладок).
+            # НЕ СОРТИРУЕМ по имени, чтобы совпадало с вкладками.
+            docs = [d for d in self.app.documents]
+            
+            if 1 <= index_1_based <= len(docs):
+                self.app.activeDocument = docs[index_1_based - 1]
+                return True
+        except:
+            pass
+        return False
+
+    def save_temp_view(self, temp_path: str) -> str:
+        """
+        Сохраняет текущий вид документа во временный файл PNG.
+        Использует максимальное сжатие (9), чтобы файл не весил 200Мб.
+        """
         if not self.app or len(self.app.documents) == 0: return None
 
-        # Создаем новую группу всегда, чтобы разделить экспорты
-        doc = self.app.activeDocument
-        layer_set = doc.layerSets.add()
-        layer_set.name = name
-        return layer_set.name
+        clean_path = os.path.abspath(temp_path).replace("\\", "/")
 
-    def create_text_layer(self, bubble, preset, group_name):
+        jsx = f"""
+        (function() {{
+            try {{
+                var doc = app.activeDocument;
+                var f = new File("{clean_path}");
+
+                var o = new PNGSaveOptions();
+                // 0 = Без сжатия (Огромный файл), 9 = Макс. сжатие
+                o.compression = 9; 
+                o.interlaced = false;
+
+                doc.saveAs(f, o, true, Extension.LOWERCASE);
+                return "OK";
+            }} catch(e) {{ return "Error: " + e; }}
+        }})();
         """
-        Генерирует и выполняет JSX скрипт для создания текстового слоя
-        со всеми настройками стиля.
+        self._run_jsx(jsx)
+
+        if os.path.exists(temp_path):
+            return temp_path
+        
+        return None
+
+    def create_export_group(self, name: str = "AI_Export") -> Optional[str]:
+        if not self.app or len(self.app.documents) == 0: return None
+        jsx = f"""
+        (function() {{
+            var doc = app.activeDocument;
+            try {{ var g = doc.layerSets.getByName("{name}"); }} 
+            catch(e) {{ var g = doc.layerSets.add(); g.name = "{name}"; }}
+        }})();
         """
+        self._run_jsx(jsx)
+        return name
+
+    # =========================================================================
+    # СОЗДАНИЕ СЛОЯ И СТИЛЕЙ
+    # =========================================================================
+
+    def create_text_layer(self, bubble_data, style, group_name: str):
         if not self.app or len(self.app.documents) == 0: return
 
-        # --- ПОДГОТОВКА ДАННЫХ ДЛЯ JS ---
-        hex_color = preset.color_hex.lstrip('#')
+        try:
+            def s_get(attr, default=None):
+                val = style.get(attr, default) if isinstance(style, dict) else getattr(style, attr, default)
+                return val
 
-        # Маппинг Justification
-        j_map = {
-            "left": "Justification.LEFT",
-            "center": "Justification.CENTER",
-            "right": "Justification.RIGHT",
-            "justify": "Justification.CENTERJUSTIFIED"
-        }
-        js_just = j_map.get(preset.justification, "Justification.CENTER")
+            x, y = bubble_data.x, bubble_data.y
+            w, h = max(20, bubble_data.w), max(20, bubble_data.h)
 
-        # Маппинг AntiAlias
+            if bubble_data.text_color and bubble_data.text_color != "#000000":
+                final_text_color = bubble_data.text_color
+            else:
+                final_text_color = s_get('color_hex', '#000000')
+            tc_r, tc_g, tc_b = self._hex_to_rgb(final_text_color)
+
+            # STROKE
+            st_obj = s_get("stroke")
+            preset_st = st_obj.enabled if hasattr(st_obj, 'enabled') else st_obj.get('enabled', False) if isinstance(
+                st_obj, dict) else False
+            has_stroke = False
+            sc_r, sc_g, sc_b = (255, 255, 255)
+            s_size = 0.0
+            if bubble_data.stroke_enabled:
+                has_stroke = True
+                sc_r, sc_g, sc_b = self._hex_to_rgb(bubble_data.stroke_color)
+                s_size = float(bubble_data.stroke_width)
+            elif preset_st:
+                has_stroke = True
+                c = st_obj.color_hex if hasattr(st_obj, 'color_hex') else st_obj.get('color_hex', '#FFFFFF')
+                sc_r, sc_g, sc_b = self._hex_to_rgb(c)
+                s_size = float(st_obj.size if hasattr(st_obj, 'size') else st_obj.get('size', 2))
+
+            # GLOW
+            has_glow = False
+            gl_r, gl_g, gl_b = (255, 255, 255)
+            gl_size = 0.0
+            gl_spread = 0.0
+            if bubble_data.glow_enabled:
+                has_glow = True
+                gl_r, gl_g, gl_b = self._hex_to_rgb(bubble_data.glow_color)
+                gl_size = float(bubble_data.glow_size if bubble_data.glow_size else 15)
+                gl_spread = float(getattr(bubble_data, 'glow_spread', 0))
+
+            # GRADIENT
+            has_grad = False
+            gr1_r, gr1_g, gr1_b = (0, 0, 0)
+            gr2_r, gr2_g, gr2_b = (255, 255, 255)
+            gr_angle = 90.0
+
+            if bubble_data.gradient_enabled:
+                has_grad = True
+                gr1_r, gr1_g, gr1_b = self._hex_to_rgb(bubble_data.gradient_color1)
+                gr2_r, gr2_g, gr2_b = self._hex_to_rgb(bubble_data.gradient_color2)
+                gr_angle = float(getattr(bubble_data, 'gradient_angle', 90.0))
+
+            text_content = bubble_data.text_content or "..."
+            
+            # --- Typography Settings ---
+            # Anti-alias: none, sharp, crisp, strong, smooth
+            aa_method = s_get("anti_alias_method", "sharp")
+            # Hyphenation
+            use_hyphen = s_get("hyphenation", False)
+
+            jsx = self._build_jsx_stringid(
+                text=text_content,
+                font=s_get("font_name", "ArialMT"),
+                size=s_get("font_size", 12),
+                just=s_get("justification", "center"),
+                tc=(tc_r, tc_g, tc_b),
+                rect=(x, y, w, h),
+                group=group_name,
+                stroke=(has_stroke, s_size, sc_r, sc_g, sc_b),
+                glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b),
+                grad=(has_grad, gr_angle, gr1_r, gr1_g, gr1_b, gr2_r, gr2_g, gr2_b),
+                anti_alias=aa_method,
+                hyphenation=use_hyphen
+            )
+
+            self._run_jsx(jsx)
+            print(f"[PS] Layer #{bubble_data.id} sent.")
+
+        except Exception as e:
+            print(f"[ERROR] Create layer failed: {e}")
+
+    def _build_jsx_stringid(self, text, font, size, just, tc, rect, group,
+                            stroke, glow, grad, anti_alias="sharp", hyphenation=False) -> str:
+
+        safe_text = text.replace('"', '\\"').replace('\n', '\\r')
+        j_map = {"left": "Justification.LEFT", "center": "Justification.CENTER",
+                 "right": "Justification.RIGHT", "justify": "Justification.CENTERJUSTIFIED"}
+        js_just = j_map.get(just, "Justification.CENTER")
+        
+        # Anti-Alias Map
         aa_map = {
             "none": "AntiAlias.NONE",
             "sharp": "AntiAlias.SHARP",
@@ -58,203 +234,194 @@ class PhotoshopClient:
             "strong": "AntiAlias.STRONG",
             "smooth": "AntiAlias.SMOOTH"
         }
-        js_aa = aa_map.get(preset.anti_alias_method, "AntiAlias.SHARP")
+        js_aa = aa_map.get(anti_alias.lower(), "AntiAlias.SHARP")
+        
+        # Hyphenation Bool to JS
+        js_hyphen = "true" if hyphenation else "false"
 
-        # Интерлиньяж
-        if preset.leading == "auto":
-            js_auto_lead = "true"
-            js_lead_val = "0"
-        else:
-            js_auto_lead = "false"
-            js_lead_val = str(preset.leading)
+        safe_text = TextUtils.sanitize_safe_text(safe_text)
 
-        # Геометрия
-        pad_x = getattr(preset, 'padding_x', 0)
-        pad_y = getattr(preset, 'padding_y', 0)
-        h_scale = getattr(preset, 'horizontal_scale', 100)
-        v_scale = getattr(preset, 'vertical_scale', 100)
+        layer_name = safe_text
 
-        final_x = bubble.x + pad_x
-        final_y = bubble.y + pad_y
-        final_w = bubble.w - (pad_x * 2)
-        final_h = bubble.h - (pad_y * 2)
+        tc_r, tc_g, tc_b = tc
+        x, y, w, h = rect
+        has_s, s_sz, s_r, s_g, s_b = stroke
+        has_gl, gl_sz, gl_spr, gl_r, gl_g, gl_b = glow
+        has_gr, gr_ang, g1_r, g1_g, g1_b, g2_r, g2_g, g2_b = grad
 
-        if final_w < 10: final_w = 10
-        if final_h < 10: final_h = 10
+        def f(val): return "{:.6f}".format(float(val))
 
-        # --- ОБВОДКА (STROKE) ---
-        # Проверяем наличие stroke в пресете (на случай старых конфигов)
-        stroke = getattr(preset, 'stroke', None)
-        has_stroke = 'true' if (stroke and stroke.enabled) else 'false'
-
-        if stroke:
-            stroke_color = stroke.color_hex.lstrip('#')
-            # Маппинг позиции обводки
-            s_pos_map = {"outside": "outsetFrame", "inside": "insetFrame", "center": "centeredFrame"}
-            js_stroke_pos = s_pos_map.get(stroke.position, "outsetFrame")
-            js_stroke_size = stroke.size
-            js_stroke_op = stroke.opacity
-        else:
-            # Заглушки, чтобы не упало при формировании строки
-            stroke_color = "000000"
-            js_stroke_pos = "outsetFrame"
-            js_stroke_size = 0
-            js_stroke_op = 100
-
-        # --- JSX СКРИПТ ---
-        jsx_script = f"""
+        # === FIX: МАТЕМАТИЧЕСКАЯ КОРРЕКЦИЯ DPI ===
+        # Мы запрашиваем разрешение документа (res).
+        # Если res = 300, то ratio = 72/300 = 0.24.
+        # Мы умножаем 1434px * 0.24 = 344pt.
+        # Photoshop получает 344pt и отображает их как 1434px. ПРОФИТ.
+        jsx = f"""
         (function() {{
             var doc = app.activeDocument;
+            var res = doc.resolution;
+            var ratio = 72.0 / res; 
 
-            // --- ФУНКЦИЯ ДОБАВЛЕНИЯ ОБВОДКИ (ActionManager) ---
-            function addStroke(layerName, size, colorHex, opacity, positionIDStr) {{
-                var idset = charIDToTypeID("setd");
-                var desc = new ActionDescriptor();
-                var idnull = charIDToTypeID("null");
-                    var ref = new ActionReference();
-                    var idPrpr = charIDToTypeID("Prpr");
-                    var idLefx = charIDToTypeID("Lefx");
-                    ref.putProperty(idPrpr, idLefx);
-                    var idLyr = charIDToTypeID("Lyr ");
-                    ref.putName(idLyr, layerName);
-                desc.putReference(idnull, ref);
-                var idT = charIDToTypeID("T   ");
-                    var desc2 = new ActionDescriptor();
-                    var idFrFX = charIDToTypeID("FrFX");
-                        var desc3 = new ActionDescriptor();
-                        var idenab = charIDToTypeID("enab");
-                        desc3.putBoolean(idenab, true);
-                        var idStyle = charIDToTypeID("Styl");
-                        var idFStl = charIDToTypeID("FStl");
-                        var idPos = stringIDToTypeID(positionIDStr); 
-                        desc3.putEnumerated(idStyle, idFStl, idPos);
+            // Пересчитываем пиксели в пункты
+            var x_pt = {x} * ratio;
+            var y_pt = {y} * ratio;
+            var w_pt = {w} * ratio;
+            var h_pt = {h} * ratio;
+            var size_pt = {size} * ratio;
+            var stroke_pt = {f(s_sz)} * ratio;
+            var blur_pt = {f(gl_sz)} * ratio;
 
-                        var idPntT = charIDToTypeID("PntT");
-                        var idFrFl = charIDToTypeID("FrFl");
-                        var idSClr = charIDToTypeID("SClr");
-                        desc3.putEnumerated(idPntT, idFrFl, idSClr);
+            var targetGroup;
+            try {{ targetGroup = doc.layerSets.getByName("{group}"); }} 
+            catch(e) {{ targetGroup = doc.layerSets.add(); targetGroup.name = "{group}"; }}
 
-                        var idOpct = charIDToTypeID("Opct");
-                        desc3.putUnitDouble(idOpct, charIDToTypeID("#Prc"), opacity);
+            var layer = targetGroup.artLayers.add();
+            layer.kind = LayerKind.TEXT;
+            layer.name = "{layer_name}";
+            var ti = layer.textItem;
+            ti.kind = TextType.PARAGRAPHTEXT;
 
-                        var idSz = charIDToTypeID("Sz  ");
-                        desc3.putUnitDouble(idSz, charIDToTypeID("#Pxl"), size);
+            // ВАЖНО: Передаем значения как UnitValue("pt")
+            ti.position = [new UnitValue(x_pt, "pt"), new UnitValue(y_pt, "pt")];
+            ti.width = new UnitValue(w_pt, "pt"); 
+            ti.height = new UnitValue(h_pt, "pt");
 
-                        var idClr = charIDToTypeID("Clr ");
-                            var descColor = new ActionDescriptor();
-                            var idRd = charIDToTypeID("Rd  ");
-                            descColor.putDouble(idRd, parseInt(colorHex.substring(0,2), 16));
-                            var idGrn = charIDToTypeID("Grn ");
-                            descColor.putDouble(idGrn, parseInt(colorHex.substring(2,4), 16));
-                            var idBl = charIDToTypeID("Bl  ");
-                            descColor.putDouble(idBl, parseInt(colorHex.substring(4,6), 16));
-                        desc3.putObject(idClr, charIDToTypeID("RGBC"), descColor);
-                    desc2.putObject(idFrFX, idFrFX, desc3);
-                desc.putObject(idT, idLefx, desc2);
-                executeAction(idset, desc, DialogModes.NO);
-            }}
+            ti.contents = "{safe_text}";
+            try {{ ti.font = "{font}"; }} catch(e) {{}}
 
-            function createBubble() {{
-                var targetGroup = null;
-                try {{ targetGroup = doc.layerSets.getByName("{group_name}"); }} 
-                catch(e) {{ targetGroup = doc.layerSets.add(); targetGroup.name = "{group_name}"; }}
+            ti.size = new UnitValue(size_pt, "pt");
 
-                var layer = targetGroup.artLayers.add();
-                var layerName = "Box {bubble.id}";
-                layer.name = layerName;
-                layer.kind = LayerKind.TEXT;
+            ti.justification = {js_just};
+            ti.autoLeading = true;
+            try {{ ti.hyphenation = {js_hyphen}; }} catch(e) {{}} 
+            try {{ ti.hangingPunctuation = true; }} catch(e) {{}}
+            try {{ ti.antiAliasMethod = {js_aa}; }} catch(e) {{}}
+            
+            var sc = new SolidColor(); sc.rgb.red={tc_r}; sc.rgb.green={tc_g}; sc.rgb.blue={tc_b};
+            ti.color = sc;
 
-                var ti = layer.textItem;
-                ti.kind = TextType.PARAGRAPHTEXT;
-                ti.position = [{final_x}, {final_y}];
-                ti.width = {final_w};
-                ti.height = {final_h};
-                ti.contents = "new";
+            var dSel = new ActionDescriptor();
+            var rSel = new ActionReference();
+            rSel.putName(stringIDToTypeID("layer"), "{layer_name}");
+            dSel.putReference(stringIDToTypeID("null"), rSel);
+            dSel.putBoolean(stringIDToTypeID("makeVisible"), false);
+            executeAction(stringIDToTypeID("select"), dSel, DialogModes.NO);
 
-                // Базовые стили
-                try {{ ti.font = "{preset.font_name}"; }} catch(e) {{}}
-                ti.size = {preset.font_size};
-                var col = new SolidColor();
-                col.rgb.hexValue = "{hex_color}";
-                ti.color = col;
+            function applyStyles() {{
+                 if (!{'true' if has_s or has_gl or has_gr else 'false'}) return;
+                 try {{
+                    var d = new ActionDescriptor();
+                    var r = new ActionReference();
+                    r.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
+                    r.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
+                    d.putReference(stringIDToTypeID("null"), r);
 
-                try {{ ti.horizontalScale = {h_scale}; ti.verticalScale = {v_scale}; }} catch(e) {{}}
-                try {{ ti.tracking = {preset.tracking}; }} catch(e) {{}}
+                    var fx = new ActionDescriptor();
+                    fx.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
 
-                if ({js_auto_lead}) {{ ti.useAutoLeading = true; }} 
-                else {{ ti.useAutoLeading = false; ti.leading = {js_lead_val}; }}
+                    if ({'true' if has_s else 'false'}) {{
+                        var s = new ActionDescriptor();
+                        s.putBoolean(stringIDToTypeID("enabled"), true);
+                        s.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+                        s.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+                        s.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                        s.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
 
-                ti.antiAliasMethod = {js_aa};
-                ti.justification = {js_just};
+                        // Используем пересчитанный размер обводки
+                        s.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pointsUnit"), stroke_pt);
 
-                // --- НОВЫЕ ТИПОГРАФСКИЕ НАСТРОЙКИ ---
-                try {{
-                    ti.fauxBold = {'true' if preset.faux_bold else 'false'};
-                    ti.fauxItalic = {'true' if preset.faux_italic else 'false'};
-
-                    if ({'true' if preset.all_caps else 'false'}) ti.capitalization = TextCase.ALLCAPS;
-                    else if ({'true' if preset.small_caps else 'false'}) ti.capitalization = TextCase.SMALLCAPS;
-                    else ti.capitalization = TextCase.NORMAL;
-
-                    // Подчеркивание и зачеркивание
-                    if ({'true' if preset.underline else 'false'}) ti.underline = UnderlineType.UNDERLINELINE;
-                    if ({'true' if preset.strikethrough else 'false'}) ti.strikethrough = StrikethroughType.STRIKETHROUGHON;
-
-                    // OpenType
-                    ti.ligatures = {'true' if preset.ligatures else 'false'};
-                    ti.discretionaryLigatures = {'true' if preset.discretionary_ligatures else 'false'};
-                    ti.contextualLigatures = {'true' if preset.contextual_alternates else 'false'};
-                    // ti.alternateLigatures = {'true' if preset.alternate_ligatures else 'false'}; // Мб не поддерживаться
-                    ti.oldStyle = {'true' if preset.old_style else 'false'};
-                    // ti.fractions = {'true' if preset.fractions else 'false'}; // Требует OTF
-                    // ti.ordinals = {'true' if preset.ordinals else 'false'};
-
-                    // Суб/Суперскрипт (BaselineShift)
-                    if ({'true' if preset.subscript else 'false'}) {{
-                         // Простой способ через baseline shift, т.к. enum может отличаться
-                         ti.baselineShift = - (ti.size * 0.3);
-                         ti.size = ti.size * 0.7; 
-                    }}
-                    if ({'true' if preset.superscript else 'false'}) {{
-                         ti.baselineShift = (ti.size * 0.4);
-                         ti.size = ti.size * 0.7;
+                        var c = new ActionDescriptor();
+                        c.putDouble(stringIDToTypeID("red"), {s_r});
+                        c.putDouble(stringIDToTypeID("green"), {s_g});
+                        c.putDouble(stringIDToTypeID("blue"), {s_b});
+                        s.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), c);
+                        fx.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), s);
                     }}
 
-                }} catch(e) {{}}
+                    if ({'true' if has_gl else 'false'}) {{
+                        var g = new ActionDescriptor();
+                        g.putBoolean(stringIDToTypeID("enabled"), true);
+                        g.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                        g.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                        var c = new ActionDescriptor();
+                        c.putDouble(stringIDToTypeID("red"), {gl_r});
+                        c.putDouble(stringIDToTypeID("green"), {gl_g});
+                        c.putDouble(stringIDToTypeID("blue"), {gl_b});
+                        g.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), c);
+                        g.putEnumerated(stringIDToTypeID("glowTechnique"), stringIDToTypeID("matteTechnique"), stringIDToTypeID("softerMatte"));
+                        g.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {f(gl_spr)});
 
-                try {{ ti.hangingPunctuation = {'true' if preset.hanging_punctuation else 'false'}; }} catch(e) {{}}
-                try {{ ti.hyphenation = {'true' if preset.hyphenation else 'false'}; }} catch(e) {{}}
+                        // Используем пересчитанный размер свечения
+                        g.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), blur_pt); 
 
-                // --- ПРИМЕНЕНИЕ ОБВОДКИ ---
-                if ({has_stroke}) {{
-                    addStroke(layerName, {js_stroke_size}, "{stroke_color}", {js_stroke_op}, "{js_stroke_pos}");
-                }}
+                        fx.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), g);
+                    }}
+
+                    // Градиент не зависит от размера (он в процентах), его оставляем как есть
+                     if ({'true' if has_gr else 'false'}) {{
+                        var gr = new ActionDescriptor();
+                        gr.putBoolean(stringIDToTypeID("enabled"), true);
+                        gr.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                        gr.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+
+                        gr.putUnitDouble(stringIDToTypeID("angle"), stringIDToTypeID("angleUnit"), {f(gr_ang)});
+                        gr.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
+                        gr.putBoolean(stringIDToTypeID("align"), true);
+                        gr.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("gradientType"), stringIDToTypeID("linear"));
+
+                        var gDef = new ActionDescriptor();
+                        gDef.putString(stringIDToTypeID("name"), "AI_Custom");
+                        gDef.putEnumerated(stringIDToTypeID("gradientForm"), stringIDToTypeID("gradientForm"), stringIDToTypeID("customStops"));
+                        gDef.putDouble(stringIDToTypeID("interfaceIconFrameDimmed"), 4096.0);
+
+                        var clrs = new ActionList();
+                        var c1 = new ActionDescriptor();
+                        var col1 = new ActionDescriptor();
+                        col1.putDouble(stringIDToTypeID("red"), {g1_r});
+                        col1.putDouble(stringIDToTypeID("green"), {g1_g});
+                        col1.putDouble(stringIDToTypeID("blue"), {g1_b});
+                        c1.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col1);
+                        c1.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+                        c1.putInteger(stringIDToTypeID("location"), 0);
+                        c1.putInteger(stringIDToTypeID("midpoint"), 50);
+                        clrs.putObject(stringIDToTypeID("colorStop"), c1);
+
+                        var c2 = new ActionDescriptor();
+                        var col2 = new ActionDescriptor();
+                        col2.putDouble(stringIDToTypeID("red"), {g2_r});
+                        col2.putDouble(stringIDToTypeID("green"), {g2_g});
+                        col2.putDouble(stringIDToTypeID("blue"), {g2_b});
+                        c2.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col2);
+                        c2.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+                        c2.putInteger(stringIDToTypeID("location"), 4096);
+                        c2.putInteger(stringIDToTypeID("midpoint"), 50);
+                        clrs.putObject(stringIDToTypeID("colorStop"), c2);
+                        gDef.putList(stringIDToTypeID("colors"), clrs);
+
+                        var trn = new ActionList();
+                        var t1 = new ActionDescriptor();
+                        t1.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                        t1.putInteger(stringIDToTypeID("location"), 0);
+                        t1.putInteger(stringIDToTypeID("midpoint"), 50);
+                        trn.putObject(stringIDToTypeID("transparencyStop"), t1);
+                        var t2 = new ActionDescriptor();
+                        t2.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                        t2.putInteger(stringIDToTypeID("location"), 4096);
+                        t2.putInteger(stringIDToTypeID("midpoint"), 50);
+                        trn.putObject(stringIDToTypeID("transparencyStop"), t2);
+                        gDef.putList(stringIDToTypeID("transparency"), trn);
+
+                        gr.putObject(stringIDToTypeID("gradient"), stringIDToTypeID("gradientClassEvent"), gDef);
+                        fx.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gr);
+                    }}
+
+                    d.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), fx);
+                    executeAction(stringIDToTypeID("set"), d, DialogModes.NO);
+
+                 }} catch(e) {{ alert("STYLES ERROR: " + e); }}
             }}
 
-            doc.suspendHistory("Create Box {bubble.id}", "createBubble()");
+            applyStyles();
         }})();
         """
-
-        try:
-            self.app.doJavaScript(jsx_script)
-        except Exception as e:
-            print(f"JS Error: {e}")
-
-    # --- Старые методы ---
-    def save_temp_view(self, temp_path):
-        if not self.app or len(self.app.documents) == 0: return None
-        doc = self.app.activeDocument
-        abs_path = os.path.abspath(temp_path).replace("\\", "/")
-
-        js = f"""
-        var doc = app.activeDocument;
-        var file = new File("{abs_path}");
-        var opts = new PNGSaveOptions();
-        opts.compression = 0; opts.interlaced = false;
-        doc.saveAs(file, opts, true, Extension.LOWERCASE);
-        """
-        try:
-            self.app.doJavaScript(js)
-        except:
-            pass
-        return abs_path
+        return jsx

@@ -44,6 +44,27 @@ class BubbleItem(QGraphicsRectItem):
         glow.setOffset(0, 0)
         self.label_item.setGraphicsEffect(glow)
         self.label_item.setVisible(False)
+        self.current_scale = 1.0
+
+    def update_label_scale(self, view_scale):
+        """Обновляет масштаб текста, чтобы он оставался читаемым при зуме"""
+        # Инвертируем масштаб: если зум 200% (2.0), текст уменьшаем в 2 раза
+        # Но ставим минимальный порог, чтобы не исчезал совсем
+        if view_scale <= 0: return
+        
+        # Базовый размер шрифта был 10.
+        # Мы хотим, чтобы визуально размер был примерно константным на экране.
+        # Поэтому мы скейлим сам item.
+        
+        new_scale = 1.0 / view_scale
+        
+        # Ограничим, чтобы не становился микроскопическим или гигантским при экстремальном зуме
+        # Например, от 0.1 до 5.0
+        new_scale = max(0.05, min(new_scale, 10.0))
+        
+        self.current_scale = new_scale
+        self.label_item.setScale(new_scale)
+        self.update_label_pos()
 
     def set_class(self, cls_id):
         self.cls_id = cls_id
@@ -82,7 +103,10 @@ class BubbleItem(QGraphicsRectItem):
         if 'br' in self.handles: self.handles['br'].setPos(r.right(), r.bottom())
 
     def update_label_pos(self):
-        self.label_item.setPos(self.rect().left(), self.rect().top() - 20)
+        # Учитываем масштаб текста, чтобы он не улетал далеко от бабла
+        # Высота текста примерно 20px * scale
+        offset = 20 * getattr(self, 'current_scale', 1.0)
+        self.label_item.setPos(self.rect().left(), self.rect().top() - offset)
 
     def set_editing(self, editing):
         for h in self.handles.values(): h.setVisible(editing)
@@ -158,7 +182,13 @@ class BubbleItem(QGraphicsRectItem):
         self.view.delete_bubble(self)
 
     def hoverMoveEvent(self, event):
-        if self.view.current_tool != ToolMode.EDIT: return
+        if self.view.current_tool != ToolMode.EDIT and self.view.current_tool != ToolMode.VIEW: return
+        
+        if self.view.current_tool == ToolMode.VIEW:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            super().hoverMoveEvent(event)
+            return
+
         if self.view.selected_bubble == self:
             handle_code, cursor = self.get_handle_at(event.scenePos())
             if handle_code:
@@ -170,7 +200,7 @@ class BubbleItem(QGraphicsRectItem):
         super().hoverMoveEvent(event)
 
     def hoverEnterEvent(self, event):
-        if self.view.current_tool != ToolMode.EDIT: return
+        if self.view.current_tool != ToolMode.EDIT and self.view.current_tool != ToolMode.VIEW: return
         if self.view.selected_bubble and self.view.selected_bubble != self: return
         self.view.setDragMode(self.view.DragMode.NoDrag)
         if not self.isSelected():
@@ -179,7 +209,7 @@ class BubbleItem(QGraphicsRectItem):
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
-        if self.view.current_tool != ToolMode.EDIT: return
+        if self.view.current_tool != ToolMode.EDIT and self.view.current_tool != ToolMode.VIEW: return
         if self.view.selected_bubble and self.view.selected_bubble != self: return
         self.view.setDragMode(self.view.DragMode.ScrollHandDrag)
         if not self.isSelected():
@@ -188,21 +218,27 @@ class BubbleItem(QGraphicsRectItem):
         super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event):
-        if self.view.current_tool != ToolMode.EDIT: return
+        # Allow selection in VIEW mode too
+        if self.view.current_tool != ToolMode.EDIT and self.view.current_tool != ToolMode.VIEW: return
+        
         if event.button() == Qt.MouseButton.LeftButton:
             if self.view.selected_bubble and self.view.selected_bubble != self: return
-            self.start_rect = self.rect()
-            self.start_mouse_pos = event.scenePos()
-            handle_code, _ = self.get_handle_at(event.scenePos())
-            if handle_code:
-                self.resize_handle = handle_code
-                self.is_resizing = True
-            elif self.view.selected_bubble == self:
-                self.resize_handle = 'move'
-                self.is_resizing = True
+            
+            # В режиме VIEW только выделение, без изменения размеров
+            if self.view.current_tool == ToolMode.EDIT:
+                self.start_rect = self.rect()
+                self.start_mouse_pos = event.scenePos()
+                handle_code, _ = self.get_handle_at(event.scenePos())
+                if handle_code:
+                    self.resize_handle = handle_code
+                    self.is_resizing = True
+                elif self.view.selected_bubble == self:
+                    self.resize_handle = 'move'
+                    self.is_resizing = True
+            
             self.view.on_item_clicked(self)
             event.accept()
-        elif event.button() == Qt.MouseButton.RightButton:
+        elif event.button() == Qt.MouseButton.RightButton and self.view.current_tool == ToolMode.EDIT:
             self.view.on_item_clicked(self)
             event.accept()
         super().mousePressEvent(event)

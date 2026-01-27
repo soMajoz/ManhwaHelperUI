@@ -50,6 +50,10 @@ class DeleteBubbleCommand(QUndoCommand):
             self.view.current_bubbles.remove(self.item)
 
         # 2. Безопасно удаляем со сцены
+        # Сбрасываем визуальные состояния перед удалением
+        self.item.set_editing(False)
+        self.item.setSelected(False)
+
         # Проверяем, что элемент вообще привязан к этой сцене
         if self.item.scene() is not None:
             self.view.scene.removeItem(self.item)

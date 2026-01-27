@@ -1,4 +1,4 @@
-import photoshop.api as ps
+import ps_integration.api as ps
 
 
 def apply_layer_style(doc, layer, style_data):
