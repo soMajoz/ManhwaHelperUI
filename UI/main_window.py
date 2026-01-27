@@ -27,7 +27,7 @@ from PIL import Image
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QPushButton, QLabel, QFileDialog, QMessageBox,
                              QComboBox, QFrame, QButtonGroup)
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import Qt, QSize, QSettings
 from PyQt6.QtGui import QIcon, QAction
 
 # === ИМПОРТЫ ===
@@ -42,8 +42,9 @@ from utils.style_detection import StyleDetector
 from utils.ps_bridge import PhotoshopClient
 from utils.conflict_resolver import ConflictResolver
 from utils.redakt_manager import RedaktManager
+from utils.dataset_utils import get_dataset_saver
 from UI.workers import SmartPasteWorker
-from UI.perplexity_worker import PerplexityWorker
+# from UI.perplexity_worker import PerplexityWorker  # Удалено
 from PyQt6.QtWidgets import QTextEdit, QDialog, QInputDialog
 
 
@@ -53,6 +54,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Manhwa Helper AI v0.3")
         self.resize(1400, 900)
 
+        # --- 0. SETTINGS ---
+        self.settings = QSettings("ManhwaHelper", "UI")
+        
         # --- 1. ЛОГИКА ---
         self.preset_manager = PresetManager()
 
@@ -94,8 +98,33 @@ class MainWindow(QMainWindow):
         self.setup_left_toolbar()
         self.setup_center_area()
 
+        # Статус бар с постоянным виджетом для имени файла
+        self.current_file_label = QLabel("No file")
+        self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
+        self.statusBar().addPermanentWidget(self.current_file_label)
         self.statusBar().showMessage("Ready")
 
+    def update_current_file_display(self):
+        """Обновляет отображение текущего файла Photoshop в статус баре"""
+        try:
+            if self.ps and self.ps.app:
+                doc_count = len(self.ps.app.documents)
+                if doc_count > 0:
+                    # Получаем имя активного документа
+                    doc_name = self.ps.app.activeDocument.name
+                    self.current_file_label.setText(f"📄 PS: {doc_name}")
+                    self.current_file_label.setStyleSheet("color: #4CAF50; padding: 0 10px; font-weight: bold;")
+                else:
+                    self.current_file_label.setText("No file in PS")
+                    self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
+            else:
+                self.current_file_label.setText("PS not connected")
+                self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
+        except Exception as e:
+            self.current_file_label.setText("PS error")
+            self.current_file_label.setStyleSheet("color: #f44336; padding: 0 10px;")
+            print(f"[Main] Failed to get PS file name: {e}")
+    
     def play_notification(self, success=True):
         """Проигрывает звук Windows"""
         try:
@@ -175,20 +204,7 @@ class MainWindow(QMainWindow):
 
         # Разделитель
         line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet("color: #444;")
-        layout.addWidget(line)
-
-        # Auto Style (Magic Wand)
-        self.btn_detect_style_mini = QPushButton("✨")
-        self.btn_detect_style_mini.setToolTip("Auto Detect Style (Magic Wand)")
-        self.btn_detect_style_mini.clicked.connect(self.start_style_detection)
-        layout.addWidget(self.btn_detect_style_mini)
-
-        line2 = QFrame()
-        line2.setFrameShape(QFrame.Shape.HLine)
-        line2.setStyleSheet("color: #444;")
-        layout.addWidget(line2)
+        # Разделитель удален вместе с Auto Style кнопкой
 
         # Undo / Redo
         btn_undo = QPushButton("↩️")
@@ -265,23 +281,14 @@ class MainWindow(QMainWindow):
             self.btn_clean.styleSheet() + "QPushButton { color: #ffd700; border: 1px solid #776e00; }")
         top_layout.addWidget(self.btn_clean)
 
-        # 4. Detect Styles (ТОЛЬКО АНАЛИЗ СТИЛЕЙ)
-        self.btn_styles = QPushButton("🎨 Detect Styles")
-        self.btn_styles.setToolTip("Analyze colors & styles for all bubbles\n(NO cleaning, NO duplicate removal)")
-        self.btn_styles.clicked.connect(self.start_style_detection)
-        self.style_button(self.btn_styles)
-        self.btn_styles.setStyleSheet(
-            self.btn_styles.styleSheet() + "QPushButton { color: #d896ff; border: 1px solid #6a4c7d; }")
-        top_layout.addWidget(self.btn_styles)
-
-        # 5. Load Redakt
+        # 4. Load Redakt
         self.btn_redakt = QPushButton("📝 Load Redakt")
         self.btn_redakt.setToolTip("Load translation text with validation")
         self.btn_redakt.clicked.connect(self.load_redakt_dialog)
         self.style_button(self.btn_redakt)
         top_layout.addWidget(self.btn_redakt)
 
-        # 5.5 Validate & Paste
+        # 5. Validate & Paste
         self.btn_paste_redakt = QPushButton("🧩 Paste Redakt (AI)")
         self.btn_paste_redakt.setToolTip("Match redakt lines to bubbles using LLM")
         self.btn_paste_redakt.clicked.connect(self.start_smart_paste)
@@ -290,19 +297,12 @@ class MainWindow(QMainWindow):
             self.btn_paste_redakt.styleSheet() + "QPushButton { color: #00ffcc; border: 1px solid #007766; }")
         top_layout.addWidget(self.btn_paste_redakt)
 
-        # 5.6 Perplexity Validation
-        self.btn_validate = QPushButton("🔍 Valid (Perplexity)")
-        self.btn_validate.setToolTip("Validate redakt text using Perplexity MCP Server")
-        self.btn_validate.clicked.connect(self.start_perplexity_validation)
-        self.style_button(self.btn_validate)
-        self.btn_validate.setStyleSheet(
-            self.btn_validate.styleSheet() + "QPushButton { color: #FFA500; border: 1px solid #CC8400; }")
-        top_layout.addWidget(self.btn_validate)
+        # Perplexity кнопка удалена
 
         # === УДАЛЕНИЕ РЕДАКТА ===
-        self.btn_clear_redakt = QPushButton("❌ Clear Redakt")
+        self.btn_clear_redakt = QPushButton("❌ Clear")
         self.btn_clear_redakt.setToolTip("Clear redakt from memory")
-        self.btn_clear_redakt.setMaximumWidth(80)
+        self.btn_clear_redakt.setMinimumWidth(90)  # Увеличена ширина
         self.btn_clear_redakt.clicked.connect(self.clear_redakt_memory)
         self.style_button(self.btn_clear_redakt)
         top_layout.addWidget(self.btn_clear_redakt)
@@ -323,7 +323,11 @@ class MainWindow(QMainWindow):
             "Japan (Манга)": "japan"
         }
         self.combo_lang.addItems(self.ocr_langs.keys())
-        self.combo_lang.setCurrentText("Korean (Манхва)")
+        
+        # Восстанавливаем последний выбор
+        last_lang = self.settings.value("ocr_language", "Korean (Манхва)")
+        self.combo_lang.setCurrentText(last_lang)
+        
         self.combo_lang.setStyleSheet("""
             QComboBox {
                 background-color: #404040;
@@ -350,6 +354,15 @@ class MainWindow(QMainWindow):
             self.combo_presets.addItems(list(self.preset_manager.presets.keys()))
         else:
             self.combo_presets.addItem("Default")
+        
+        # Восстанавливаем последний выбор пресета
+        last_preset = self.settings.value("preset_style", "")
+        if last_preset and last_preset in self.preset_manager.presets:
+            self.combo_presets.setCurrentText(last_preset)
+        
+        # Сохраняем при изменении
+        self.combo_presets.currentTextChanged.connect(lambda text: self.settings.setValue("preset_style", text))
+        
         self.combo_presets.setStyleSheet("""
             QComboBox {
                 background-color: #404040;
@@ -430,6 +443,9 @@ class MainWindow(QMainWindow):
 
     def on_language_changed(self, text):
         """Смена языка OCR"""
+        # Сохраняем выбор
+        self.settings.setValue("ocr_language", text)
+        
         if self.ocr_handler:
             lang_code = self.ocr_langs[text]
             self.statusBar().showMessage(f"Меняем язык на {text}...", 2000)
@@ -516,6 +532,7 @@ class MainWindow(QMainWindow):
             print("[Main] OCR Pipeline Finished.", flush=True)
 
             # UI Updates
+            self.update_current_file_display()  # Обновляем имя файла
             self.statusBar().showMessage(f"Обработано баблов: {len(self.canvas.current_bubbles)}", 5000)
             self.canvas.set_tool(ToolMode.EDIT)
             if hasattr(self, 'tools_group') and len(self.tools_group.buttons()) > 1:
@@ -580,6 +597,16 @@ class MainWindow(QMainWindow):
                                 text = dlg.get_text()
                                 bubble.text_content = text
                             elif result_code == 2:
+                                # Пользователь нажал DELETE - сохраняем в dataset перед удалением
+                                try:
+                                    saver = get_dataset_saver()
+                                    orig_name = os.path.splitext(os.path.basename(self.current_image_path))[0]
+                                    full_img = cv2.imread(self.current_image_path)
+                                    if full_img is not None:
+                                        saver.save_detection(full_img, bubble, orig_name, reason="user_deleted")
+                                except Exception as e:
+                                    print(f"[Main] Failed to save deleted detection: {e}")
+                                
                                 if hasattr(self.canvas, 'remove_bubble_by_id'):
                                     self.canvas.remove_bubble_by_id(bubble.id)
                                 continue
@@ -624,6 +651,7 @@ class MainWindow(QMainWindow):
 
             # 3. Обновляем UI
             self._update_ps_page_display()
+            self.update_current_file_display()  # Обновляем имя файла
             self.statusBar().showMessage(f"Switched to page {self.current_ps_page}. Click SCAN PS.", 3000)
         else:
             self.statusBar().showMessage("Already on first page", 2000)
@@ -650,6 +678,7 @@ class MainWindow(QMainWindow):
 
             # 4. Обновляем UI
             self._update_ps_page_display()
+            self.update_current_file_display()  # Обновляем имя файла
             self.statusBar().showMessage(f"Switched to page {self.current_ps_page}. Click SCAN PS.", 3000)
         else:
             self.statusBar().showMessage(f"No more pages in Photoshop (Max: {max_pages})", 2000)
@@ -697,7 +726,20 @@ class MainWindow(QMainWindow):
                 # 1. УДАЛЕНИЕ ПУСТЫХ БАБЛОВ
                 if not bubble_data.text_content or len(bubble_data.text_content.strip()) == 0:
                     print(f"[DEBUG] Bubble #{bubble_data.id}: EMPTY - removing")
-                    self.canvas.delete_bubble(item, add_to_stack=False)
+                    
+                    # Сохраняем пустые детекции в dataset (ложные срабатывания модели)
+                    try:
+                        if self.current_image_path and os.path.exists(self.current_image_path):
+                            saver = get_dataset_saver()
+                            orig_name = os.path.splitext(os.path.basename(self.current_image_path))[0]
+                            full_img = cv2.imread(self.current_image_path)
+                            if full_img is not None:
+                                saver.save_detection(full_img, bubble_data, orig_name, reason="empty_bubble")
+                    except Exception as e:
+                        print(f"[DEBUG] Failed to save empty bubble: {e}")
+                    
+                    # save_to_dataset=False т.к. уже сохранили выше
+                    self.canvas.delete_bubble(item, add_to_stack=False, save_to_dataset=False)
                     removed_count += 1
                 else:
                     kept_count += 1
@@ -738,7 +780,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Info", "No bubbles to analyze")
             return
 
-        self.btn_styles.setEnabled(False)
+        # btn_styles removed
         self.statusBar().showMessage("Analyzing styles (Advanced)...")
         print("[DEBUG] Starting Advanced Style Detection...\n")
 
@@ -762,7 +804,7 @@ class MainWindow(QMainWindow):
             if full_img is None:
                 print("[ERROR] Cannot proceed without valid image.")
                 self.statusBar().showMessage("Error: Could not load image", 5000)
-                self.btn_styles.setEnabled(True)
+                # btn_styles removed
                 return
 
             # Инициализация детектора (если еще не создан)
@@ -825,60 +867,7 @@ class MainWindow(QMainWindow):
             self.btn_styles.setEnabled(True)
             self.canvas.update()
 
-    # ===============================================
-    # PERPLEXITY VALIDATION
-    # ===============================================
-
-    def start_perplexity_validation(self):
-        """Запуск валидации через Perplexity MCP"""
-        if not self.redakt_manager.lines:
-            QMessageBox.warning(self, "Ops", "Сначала загрузите файл редакта!")
-            return
-
-        # 1. Ask for Server Path (if not saved)
-        # For simplicity, we ask every time or use a default relative path
-        # In production, save this to config
-        default_path = os.path.join(os.getcwd(), "perplexity-mcp-zerver")
-        path, ok = QInputDialog.getText(self, "Perplexity MCP Server", 
-                                      "Path to perplexity-mcp-zerver folder:",
-                                      text=getattr(self, 'perplexity_path', default_path))
-        if not ok or not path: return
-        self.perplexity_path = path
-
-        # 2. Prepare Query
-        text_chunk = "\n".join([l['text'] for l in self.redakt_manager.lines if not l['text'].startswith('*')])
-        # Limit length if needed
-        if len(text_chunk) > 10000:
-            text_chunk = text_chunk[:10000] + "\n...(truncated)..."
-            
-        prompt = (
-            "Please validate the following script text for a comic/manhwa translation. "
-            "Check for spelling errors, grammar issues, and unnatural phrasing. "
-            "Provide a list of suggested corrections.\n\n"
-            f"{text_chunk}"
-        )
-
-        self.statusBar().showMessage("Perplexity: Connecting & Querying...")
-        self.btn_validate.setEnabled(False)
-
-        self.pplx_worker = PerplexityWorker(self.perplexity_path, prompt)
-        self.pplx_worker.finished.connect(self.on_perplexity_finished)
-        self.pplx_worker.error.connect(self.on_perplexity_error)
-        self.pplx_worker.start()
-
-    def on_perplexity_finished(self, result):
-        self.btn_validate.setEnabled(True)
-        self.statusBar().showMessage("Perplexity Validation Complete", 5000)
-        self.play_notification(True)
-        
-        dlg = ResultDialog("Perplexity Validation Result", result, self)
-        dlg.exec()
-
-    def on_perplexity_error(self, err):
-        self.btn_validate.setEnabled(True)
-        self.statusBar().showMessage("Perplexity Error", 5000)
-        self.play_notification(False)
-        QMessageBox.critical(self, "Perplexity Error", str(err))
+    # Perplexity Validation - УДАЛЕНО
 
     # ===============================================
     # РЕДАКТ И ЭКСПОРТ
@@ -988,6 +977,10 @@ class MainWindow(QMainWindow):
 
         if success:
             print(self.redakt_manager.lines)
+            # Обновляем текст кнопки чтобы показать что редакт загружен
+            self.btn_redakt.setText(f"📝 Redakt ({count} lines)")
+            self.btn_redakt.setStyleSheet(
+                self.btn_redakt.styleSheet() + "QPushButton { background-color: #2a5a2a; }")
             self.statusBar().showMessage(msg, 5000)
             self.play_notification(True)
         else:
@@ -997,10 +990,10 @@ class MainWindow(QMainWindow):
     def clear_redakt_memory(self):
         """Очистить редакт из памяти и сбросить тексты"""
         self.redakt_manager.clear()
-        # self.clean_bugs_executed = False # Не обязательно сбрасывать флаги очистки
-
-        # Опционально: очистить текст в баблах или вернуть OCR?
-        # Пока просто чистим список строк, чтобы при следующем экспорте не подставилось старое
+        
+        # Возвращаем исходный текст кнопки
+        self.btn_redakt.setText("📝 Load Redakt")
+        self.btn_redakt.setStyleSheet(self.btn_redakt.styleSheet().replace("background-color: #2a5a2a;", ""))
 
         print("[DEBUG] Redakt cleared from memory")
         self.statusBar().showMessage("Redakt cleared", 3000)

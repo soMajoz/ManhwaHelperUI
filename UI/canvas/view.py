@@ -210,12 +210,38 @@ class EditorCanvas(QGraphicsView):
         if target:
             self.delete_bubble(target, add_to_stack=True)
 
-    def delete_bubble(self, item, add_to_stack=True):
+    def delete_bubble(self, item, add_to_stack=True, save_to_dataset=True):
+        """
+        Удаляет детекцию с canvas
+        
+        Args:
+            item: BubbleItem для удаления
+            add_to_stack: Добавить в undo stack
+            save_to_dataset: Сохранить удаленную детекцию в dataset_updates
+        """
+        # Автосохранение в dataset перед удалением (если включено)
+        if save_to_dataset and hasattr(item, 'bubble_data'):
+            try:
+                from utils.dataset_utils import get_dataset_saver
+                import os
+                import cv2
+                
+                if self.current_image_path and os.path.exists(self.current_image_path):
+                    saver = get_dataset_saver()
+                    orig_name = os.path.splitext(os.path.basename(self.current_image_path))[0]
+                    full_img = cv2.imread(self.current_image_path)
+                    if full_img is not None:
+                        saver.save_detection(full_img, item.bubble_data, orig_name, reason="context_menu_delete")
+                        print(f"[Canvas] Saved deleted detection {item.bubble_data.id} to dataset")
+            except Exception as e:
+                print(f"[Canvas] Failed to save deleted detection: {e}")
+        
         if add_to_stack:
             cmd = DeleteBubbleCommand(self, item)
             self.undo_stack.push(cmd)
         else:
-            if item in self.current_bubbles: self.current_bubbles.remove(item)
+            if item in self.current_bubbles: 
+                self.current_bubbles.remove(item)
             
             # Сброс визуала перед удалением
             item.set_editing(False)
@@ -225,7 +251,11 @@ class EditorCanvas(QGraphicsView):
             if self.selected_bubble == item:
                 self.selected_bubble = None
                 self.reset_interactive_mode()
+            
+            # ФИКС: Принудительное обновление сцены после удаления
             self.refresh_dimmer_state()
+            self.scene.update()  # Обновляем сцену
+            self.viewport().update()  # Обновляем viewport
 
     def reset_interactive_mode(self):
         for b in self.current_bubbles:
@@ -295,6 +325,23 @@ class EditorCanvas(QGraphicsView):
             self.temp_rect_item.setPen(QPen(Qt.GlobalColor.green, 2, Qt.PenStyle.DashLine))
             self.temp_rect_item.setZValue(20)
             self.scene.addItem(self.temp_rect_item)
+        
+        # ФИКС: Снятие выделения при клике вне детекций
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.current_tool == ToolMode.EDIT or self.current_tool == ToolMode.VIEW:
+                # Проверяем кликнули ли мы на какой-то элемент
+                scene_pos = self.mapToScene(event.pos())
+                item_at_pos = self.scene.itemAt(scene_pos, self.transform())
+                
+                # Если кликнули не на BubbleItem (пустое место или dimmer)
+                from UI.canvas.items import BubbleItem
+                if not isinstance(item_at_pos, BubbleItem) and self.selected_bubble:
+                    # Снимаем выделение
+                    self.selected_bubble.set_editing(False)
+                    self.selected_bubble.setSelected(False)
+                    self.selected_bubble = None
+                    self.reset_interactive_mode()
+                    self.refresh_dimmer_state()
 
         self.view_press_pos = event.pos()
         super().mousePressEvent(event)
@@ -321,8 +368,14 @@ class EditorCanvas(QGraphicsView):
             self.scene.removeItem(self.temp_rect_item)
             self.temp_rect_item = None
             if rect.width() > 10 and rect.height() > 10:
-                cmd = CreateBubbleCommand(self, rect, 5)
-                self.undo_stack.push(cmd)
+                # Показываем диалог выбора типа бабла
+                from UI.dialogs import ClassSelectionDialog
+                dlg = ClassSelectionDialog(None)  # parent=None чтобы диалог был модальным
+                if dlg.exec():
+                    selected_class = dlg.get_selected_class_id()
+                    cmd = CreateBubbleCommand(self, rect, selected_class)
+                    self.undo_stack.push(cmd)
+                # Если отменили диалог - просто не создаем бабл
 
         elif self.view_press_pos:
             dist = (event.pos() - self.view_press_pos).manhattanLength()

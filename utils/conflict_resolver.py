@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image
 from copy import deepcopy
 from UI.dialogs import NestedValidationDialog
+from utils.dataset_utils import get_dataset_saver
 
 class ConflictResolver:
     def resolve(self, bubbles, image_path, parent_widget):
@@ -83,17 +84,43 @@ class ConflictResolver:
                         # 5. Показываем диалог
                         dlg = NestedValidationDialog(conflict_img_np, local_conflicts, parent_widget)
                         if dlg.exec():
-                            winner_local = dlg.get_result()
-                            if winner_local:
-                                # Находим оригинал по ID (так как winner_local - это копия)
-                                winner = next((c for c in conflicts if c.id == winner_local.id), parent)
+                            result = dlg.get_result()
+                            
+                            # Проверяем результат
+                            if isinstance(result, list) and len(result) == 0:
+                                # НОВАЯ ЛОГИКА: Пользователь выбрал "Оба верны, оставить"
+                                print(f"[Resolver] User chose to keep all {len(conflicts)} conflicting bubbles")
+                                for c in conflicts:
+                                    keep.append(c)
+                                # Все конфликты помечаем как обработанные
+                                for idx in conflict_indices:
+                                    discarded_indices.add(idx)
+                                    
+                            elif result:
+                                # Выбрана одна детекция
+                                winner = next((c for c in conflicts if c.id == result.id), parent)
                                 keep.append(winner)
-
+                                
                                 # Все участники конфликта помечаются как обработанные
                                 for idx in conflict_indices:
                                     discarded_indices.add(idx)
+                                
+                                # Сохраняем отклоненные детекции в dataset_updates
+                                rejected = [c for c in conflicts if c.id != winner.id]
+                                if rejected and image_path and os.path.exists(image_path):
+                                    try:
+                                        # Загружаем полное изображение для кропов
+                                        full_img = cv2.imread(image_path)
+                                        if full_img is not None:
+                                            saver = get_dataset_saver()
+                                            orig_name = os.path.splitext(os.path.basename(image_path))[0]
+                                            saved_count = saver.save_conflict_rejected(full_img, rejected, orig_name)
+                                            print(f"[Resolver] Saved {saved_count} rejected detections to dataset")
+                                    except Exception as e:
+                                        print(f"[Resolver] Failed to save rejected detections: {e}")
                             else:
-                                keep.append(parent)  # Отмена диалога -> оставляем родителя
+                                # Отмена диалога -> оставляем родителя
+                                keep.append(parent)
                         else:
                             keep.append(parent)
                     else:

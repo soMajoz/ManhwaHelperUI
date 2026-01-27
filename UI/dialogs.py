@@ -26,6 +26,80 @@ class ClickableImageLabel(QLabel):
 
 from UI.canvas.consts import CLASS_NAMES
 
+
+class ClassSelectionDialog(QDialog):
+    """Диалог быстрого выбора класса при создании нового бабла"""
+    
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Select Bubble Type")
+        self.resize(400, 300)
+        self.setStyleSheet("background-color: #2b2b2b; color: white;")
+        
+        self.selected_class_id = 0  # По умолчанию Speech
+        self.classes = CLASS_NAMES
+        
+        self.init_ui()
+    
+    def init_ui(self):
+        layout = QVBoxLayout(self)
+        
+        title = QLabel("Выберите тип пузыря:")
+        title.setFont(QFont("Arial", 12, QFont.Weight.Bold))
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        
+        # Создаем кнопки для каждого класса
+        btn_container = QWidget()
+        btn_grid = QGridLayout(btn_container)
+        btn_grid.setSpacing(8)
+        
+        row, col = 0, 0
+        max_cols = 2
+        
+        for cid, cname in self.classes.items():
+            btn = QPushButton(f"{cname}")
+            btn.setMinimumHeight(40)
+            btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #404040;
+                    color: white;
+                    border: 2px solid #555;
+                    padding: 8px;
+                    font-size: 12px;
+                    border-radius: 5px;
+                }
+                QPushButton:hover {
+                    background-color: #505050;
+                    border: 2px solid #0078d7;
+                }
+            """)
+            btn.clicked.connect(lambda checked, c=cid: self.select_class(c))
+            btn_grid.addWidget(btn, row, col)
+            
+            col += 1
+            if col >= max_cols:
+                col = 0
+                row += 1
+        
+        layout.addWidget(btn_container)
+        
+        # Кнопка отмены
+        btn_cancel = QPushButton("Отмена")
+        btn_cancel.clicked.connect(self.reject)
+        btn_cancel.setStyleSheet("background-color: #555; padding: 8px;")
+        layout.addWidget(btn_cancel)
+    
+    def select_class(self, class_id):
+        """Выбор класса и закрытие диалога"""
+        self.selected_class_id = class_id
+        self.accept()
+    
+    def get_selected_class_id(self):
+        """Возвращает выбранный ID класса"""
+        return self.selected_class_id
+
+
 class NestedValidationDialog(QDialog):
     def __init__(self, parent_img, bubbles, parent=None):
         super().__init__(parent)
@@ -40,6 +114,7 @@ class NestedValidationDialog(QDialog):
         self.bubbles = bubbles
         self.selected_bubble_idx = -1
         self.selected_class_id = -1
+        self.keep_both = False  # Флаг для "Оба верны, оставить"
 
         # Хранилище для картинок, чтобы Python не удалил их
         self._keep_alive_images = []
@@ -142,9 +217,26 @@ class NestedValidationDialog(QDialog):
         btn_layout = QHBoxLayout()
         btn_cancel = QPushButton("Отмена (Оставить как есть)")
         btn_cancel.clicked.connect(self.reject)
-        btn_confirm = QPushButton("Подтвердить")
+        
+        # НОВАЯ КНОПКА: Оба верны, оставить
+        btn_keep_both = QPushButton("✓ Оба верны, оставить оба")
+        btn_keep_both.setStyleSheet("""
+            QPushButton { 
+                background-color: #28a745; 
+                color: white; 
+                border: 1px solid #1e7e34; 
+                padding: 8px; 
+                font-weight: bold;
+            }
+            QPushButton:hover { background-color: #218838; }
+        """)
+        btn_keep_both.clicked.connect(self.accept_keep_both)
+        
+        btn_confirm = QPushButton("Подтвердить выбор")
         btn_confirm.clicked.connect(self.validate_and_accept)
+        
         btn_layout.addWidget(btn_cancel)
+        btn_layout.addWidget(btn_keep_both)
         btn_layout.addWidget(btn_confirm)
         layout.addLayout(btn_layout)
 
@@ -162,12 +254,28 @@ class NestedValidationDialog(QDialog):
             is_match = (getattr(btn, '_class_id', -999) == class_id)
             btn.setChecked(is_match)
 
+    def accept_keep_both(self):
+        """Пользователь хочет оставить оба наложения"""
+        self.keep_both = True
+        self.accept()
+    
     def validate_and_accept(self):
         if self.selected_bubble_idx == -1: return
         self.accept()
 
     def get_result(self):
-        if self.selected_bubble_idx == -1: return None
+        """
+        Возвращает результат диалога:
+        - None если отменено
+        - [] если выбрано "Оба верны" (оставить все)
+        - BubbleData если выбрана одна детекция
+        """
+        if self.keep_both:
+            return []  # Пустой список означает "оставить все без изменений"
+        
+        if self.selected_bubble_idx == -1: 
+            return None
+        
         b = self.bubbles[self.selected_bubble_idx]
         b.class_id = self.selected_class_id
         b.class_name = self.classes.get(self.selected_class_id, "Unknown")

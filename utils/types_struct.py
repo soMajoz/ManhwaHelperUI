@@ -52,6 +52,11 @@ class BubbleData:
     gradient_color2: str = "#FFFFFF"  # Нижний/Правый цвет
     gradient_angle: float = 90.0  # Угол (Float для точности)
     gradient_opacity: float = 100.0  # Прозрачность градиента
+    gradient_blend_mode: str = "normal"  # Режим наложения
+    gradient_reverse: bool = False  # Инверсия цветов
+    gradient_align: bool = True  # Выравнивание по слою
+    gradient_scale: float = 100.0  # Масштаб (процент)
+    gradient_type: str = "linear"  # Тип: linear, radial, angle, reflected, diamond
 
     # === МЕТАИНФОРМАЦИЯ ===
     notes: str = ""  # Пользовательские заметки
@@ -94,6 +99,11 @@ class BubbleData:
             'gradient_color2': self.gradient_color2,
             'gradient_angle': self.gradient_angle,
             'gradient_opacity': self.gradient_opacity,
+            'gradient_blend_mode': self.gradient_blend_mode,
+            'gradient_reverse': self.gradient_reverse,
+            'gradient_align': self.gradient_align,
+            'gradient_scale': self.gradient_scale,
+            'gradient_type': self.gradient_type,
 
             'notes': self.notes,
             'processed': self.processed,

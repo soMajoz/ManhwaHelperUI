@@ -182,20 +182,41 @@ class PhotoshopClient:
             gr1_r, gr1_g, gr1_b = (0, 0, 0)
             gr2_r, gr2_g, gr2_b = (255, 255, 255)
             gr_angle = 90.0
+            gr_blend_mode = "normal"
+            gr_opacity = 100.0
+            gr_reverse = False
+            gr_align = True
+            gr_scale = 100.0
+            gr_type = "linear"  # linear, radial, angle, reflected, diamond
 
             if bubble_data.gradient_enabled:
                 has_grad = True
                 gr1_r, gr1_g, gr1_b = self._hex_to_rgb(bubble_data.gradient_color1)
                 gr2_r, gr2_g, gr2_b = self._hex_to_rgb(bubble_data.gradient_color2)
                 gr_angle = float(getattr(bubble_data, 'gradient_angle', 90.0))
+                gr_blend_mode = getattr(bubble_data, 'gradient_blend_mode', 'normal')
+                gr_opacity = float(getattr(bubble_data, 'gradient_opacity', 100.0))
+                gr_reverse = getattr(bubble_data, 'gradient_reverse', False)
+                gr_align = getattr(bubble_data, 'gradient_align', True)
+                gr_scale = float(getattr(bubble_data, 'gradient_scale', 100.0))
+                gr_type = getattr(bubble_data, 'gradient_type', 'linear')
 
             text_content = bubble_data.text_content or "..."
             
             # --- Typography Settings ---
-            # Anti-alias: none, sharp, crisp, strong, smooth
-            aa_method = s_get("anti_alias_method", "sharp")
-            # Hyphenation
-            use_hyphen = s_get("hyphenation", False)
+            typo_params = {
+                'anti_alias': s_get("anti_alias_method", "sharp"),
+                'hyphenation': s_get("hyphenation", None),
+                'hanging_punctuation': s_get("hanging_punctuation", None),
+                'faux_bold': s_get("faux_bold", None),
+                'faux_italic': s_get("faux_italic", None),
+                'kerning': s_get("kerning", None),  # 'optical', 'metrics', или число
+                'tracking': s_get("tracking", None),  # число
+                'leading': s_get("leading", None),  # None = auto, или число
+                'horizontal_scale': s_get("horizontal_scale", None),  # процент, None = 100
+                'vertical_scale': s_get("vertical_scale", None),  # процент, None = 100
+                'baseline_shift': s_get("baseline_shift", None),  # смещение в пунктах
+            }
 
             jsx = self._build_jsx_stringid(
                 text=text_content,
@@ -205,11 +226,11 @@ class PhotoshopClient:
                 tc=(tc_r, tc_g, tc_b),
                 rect=(x, y, w, h),
                 group=group_name,
-                stroke=(has_stroke, s_size, sc_r, sc_g, sc_b),
-                glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b),
-                grad=(has_grad, gr_angle, gr1_r, gr1_g, gr1_b, gr2_r, gr2_g, gr2_b),
-                anti_alias=aa_method,
-                hyphenation=use_hyphen
+                stroke=(has_stroke, s_size, sc_r, sc_g, sc_b) if has_stroke else None,
+                glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b) if has_glow else None,
+                grad=(has_grad, gr_angle, gr_blend_mode, gr_opacity, gr_reverse, gr_align, gr_scale, gr_type,
+                      gr1_r, gr1_g, gr1_b, gr2_r, gr2_g, gr2_b) if has_grad else None,
+                typo=typo_params
             )
 
             self._run_jsx(jsx)
@@ -219,14 +240,19 @@ class PhotoshopClient:
             print(f"[ERROR] Create layer failed: {e}")
 
     def _build_jsx_stringid(self, text, font, size, just, tc, rect, group,
-                            stroke, glow, grad, anti_alias="sharp", hyphenation=False) -> str:
+                            stroke=None, glow=None, grad=None, typo=None) -> str:
 
         safe_text = text.replace('"', '\\"').replace('\n', '\\r')
         j_map = {"left": "Justification.LEFT", "center": "Justification.CENTER",
                  "right": "Justification.RIGHT", "justify": "Justification.CENTERJUSTIFIED"}
         js_just = j_map.get(just, "Justification.CENTER")
         
+        # Typography parameters
+        if typo is None:
+            typo = {}
+        
         # Anti-Alias Map
+        aa_method = typo.get('anti_alias', 'sharp')
         aa_map = {
             "none": "AntiAlias.NONE",
             "sharp": "AntiAlias.SHARP",
@@ -234,43 +260,58 @@ class PhotoshopClient:
             "strong": "AntiAlias.STRONG",
             "smooth": "AntiAlias.SMOOTH"
         }
-        js_aa = aa_map.get(anti_alias.lower(), "AntiAlias.SHARP")
-        
-        # Hyphenation Bool to JS
-        js_hyphen = "true" if hyphenation else "false"
+        js_aa = aa_map.get(aa_method.lower(), "AntiAlias.SHARP")
 
         safe_text = TextUtils.sanitize_safe_text(safe_text)
-
         layer_name = safe_text
-
         tc_r, tc_g, tc_b = tc
         x, y, w, h = rect
-        has_s, s_sz, s_r, s_g, s_b = stroke
-        has_gl, gl_sz, gl_spr, gl_r, gl_g, gl_b = glow
-        has_gr, gr_ang, g1_r, g1_g, g1_b, g2_r, g2_g, g2_b = grad
 
         def f(val): return "{:.6f}".format(float(val))
+        
+        # Распаковка эффектов (только если заданы)
+        has_stroke = stroke is not None
+        has_glow = glow is not None
+        has_grad = grad is not None
+        
+        if has_stroke:
+            _, s_sz, s_r, s_g, s_b = stroke
+        if has_glow:
+            _, gl_sz, gl_spr, gl_r, gl_g, gl_b = glow
+        if has_grad:
+            _, gr_ang, gr_blend, gr_opac, gr_rev, gr_align_val, gr_scl, gr_tp, g1_r, g1_g, g1_b, g2_r, g2_g, g2_b = grad
 
-        # === FIX: МАТЕМАТИЧЕСКАЯ КОРРЕКЦИЯ DPI ===
-        # Мы запрашиваем разрешение документа (res).
-        # Если res = 300, то ratio = 72/300 = 0.24.
-        # Мы умножаем 1434px * 0.24 = 344pt.
-        # Photoshop получает 344pt и отображает их как 1434px. ПРОФИТ.
-        jsx = f"""
-        (function() {{
-            var doc = app.activeDocument;
-            var res = doc.resolution;
-            var ratio = 72.0 / res; 
-
-            // Пересчитываем пиксели в пункты
-            var x_pt = {x} * ratio;
-            var y_pt = {y} * ratio;
-            var w_pt = {w} * ratio;
-            var h_pt = {h} * ratio;
-            var size_pt = {size} * ratio;
-            var stroke_pt = {f(s_sz)} * ratio;
-            var blur_pt = {f(gl_sz)} * ratio;
-
+        # === БЛОЧНАЯ СТРУКТУРА JSX ===
+        # Генерируем JSX код блоками - добавляем только то, что задано
+        
+        # Подготовка переменных для DPI коррекции
+        jsx_vars = [
+            "var doc = app.activeDocument;",
+            "var res = doc.resolution;",
+            "var ratio = 72.0 / res;",
+            "",
+            "// Пересчитываем пиксели в пункты",
+            f"var x_pt = {x} * ratio;",
+            f"var y_pt = {y} * ratio;",
+            f"var w_pt = {w} * ratio;",
+            f"var h_pt = {h} * ratio;",
+            f"var size_pt = {size} * ratio;",
+        ]
+        
+        # Добавляем переменные для эффектов только если они нужны
+        if has_stroke:
+            jsx_vars.append(f"var stroke_pt = {f(s_sz)} * ratio;")
+        if has_glow:
+            jsx_vars.append(f"var blur_pt = {f(gl_sz)} * ratio;")
+        if typo.get('baseline_shift') is not None:
+            jsx_vars.append(f"var baseline_pt = {f(typo['baseline_shift'])} * ratio;")
+        if typo.get('leading') is not None:
+            jsx_vars.append(f"var leading_pt = {f(typo['leading'])} * ratio;")
+        
+        jsx_vars_code = "\n            ".join(jsx_vars)
+        
+        # Создание слоя и базовые настройки
+        jsx_base = f"""
             var targetGroup;
             try {{ targetGroup = doc.layerSets.getByName("{group}"); }} 
             catch(e) {{ targetGroup = doc.layerSets.add(); targetGroup.name = "{group}"; }}
@@ -281,147 +322,251 @@ class PhotoshopClient:
             var ti = layer.textItem;
             ti.kind = TextType.PARAGRAPHTEXT;
 
-            // ВАЖНО: Передаем значения как UnitValue("pt")
+            // Позиция и размеры
             ti.position = [new UnitValue(x_pt, "pt"), new UnitValue(y_pt, "pt")];
             ti.width = new UnitValue(w_pt, "pt"); 
             ti.height = new UnitValue(h_pt, "pt");
 
+            // Текст и шрифт
             ti.contents = "{safe_text}";
-            try {{ ti.font = "{font}"; }} catch(e) {{}}
+            try {{ ti.font = "{font}"; }} catch(e) {{ alert("Font Error: " + e); }}
 
+            // Размер и выравнивание
             ti.size = new UnitValue(size_pt, "pt");
-
             ti.justification = {js_just};
-            ti.autoLeading = true;
-            try {{ ti.hyphenation = {js_hyphen}; }} catch(e) {{}} 
-            try {{ ti.hangingPunctuation = true; }} catch(e) {{}}
-            try {{ ti.antiAliasMethod = {js_aa}; }} catch(e) {{}}
             
-            var sc = new SolidColor(); sc.rgb.red={tc_r}; sc.rgb.green={tc_g}; sc.rgb.blue={tc_b};
+            // Цвет
+            var sc = new SolidColor(); 
+            sc.rgb.red = {tc_r}; 
+            sc.rgb.green = {tc_g}; 
+            sc.rgb.blue = {tc_b};
             ti.color = sc;
+            
+            // Сглаживание
+            try {{ ti.antiAliasMethod = {js_aa}; }} catch(e) {{}}
+        """
+        
+        # БЛОК: Типографика (добавляем только заданные параметры)
+        jsx_typo = []
+        
+        # Leading (интерлиньяж)
+        leading_val = typo.get('leading')
+        if leading_val is not None:
+            # Если leading задан явно
+            jsx_typo.append("ti.autoLeading = false;")
+            jsx_typo.append("try { ti.leading = new UnitValue(leading_pt, 'pt'); } catch(e) {}")
+        
+        # Hyphenation (переносы)
+        if typo.get('hyphenation') is not None:
+            val = "true" if typo['hyphenation'] else "false"
+            jsx_typo.append(f"try {{ ti.hyphenation = {val}; }} catch(e) {{}}")
+        
+        # Hanging Punctuation (висячая пунктуация)
+        if typo.get('hanging_punctuation') is not None:
+            val = "true" if typo['hanging_punctuation'] else "false"
+            jsx_typo.append(f"try {{ ti.hangingPunctuation = {val}; }} catch(e) {{}}")
+        
+        # Faux Bold (псевдополужирный)
+        if typo.get('faux_bold') is not None:
+            val = "true" if typo['faux_bold'] else "false"
+            jsx_typo.append(f"try {{ ti.fauxBold = {val}; }} catch(e) {{}}")
+        
+        # Faux Italic (псевдокурсивный)
+        if typo.get('faux_italic') is not None:
+            val = "true" if typo['faux_italic'] else "false"
+            jsx_typo.append(f"try {{ ti.fauxItalic = {val}; }} catch(e) {{}}")
+        
+        # Tracking (трекинг между всеми символами)
+        if typo.get('tracking') is not None:
+            jsx_typo.append(f"try {{ ti.tracking = {typo['tracking']}; }} catch(e) {{}}")
+        
+        # Horizontal Scale (масштаб по горизонтали)
+        if typo.get('horizontal_scale') is not None:
+            jsx_typo.append(f"try {{ ti.horizontalScale = {typo['horizontal_scale']}; }} catch(e) {{}}")
+        
+        # Vertical Scale (масштаб по вертикали)
+        if typo.get('vertical_scale') is not None:
+            jsx_typo.append(f"try {{ ti.verticalScale = {typo['vertical_scale']}; }} catch(e) {{}}")
+        
+        # Baseline Shift (смещение базовой линии)
+        if typo.get('baseline_shift') is not None:
+            jsx_typo.append(f"try {{ ti.baselineShift = new UnitValue(baseline_pt, 'pt'); }} catch(e) {{}}")
+        
+        # Kerning - обрабатывается отдельно через ActionDescriptor, если нужно
+        # ti.kerning не поддерживается, нужен более сложный подход
+        
+        jsx_typo_code = "\n            ".join(jsx_typo) if jsx_typo else "// No additional typography settings"
 
+        # БЛОК: Селект слоя для применения эффектов
+        jsx_select = f"""
             var dSel = new ActionDescriptor();
             var rSel = new ActionReference();
             rSel.putName(stringIDToTypeID("layer"), "{layer_name}");
             dSel.putReference(stringIDToTypeID("null"), rSel);
             dSel.putBoolean(stringIDToTypeID("makeVisible"), false);
             executeAction(stringIDToTypeID("select"), dSel, DialogModes.NO);
-
+        """
+        
+        # БЛОК: Эффекты (только если хоть один эффект задан)
+        jsx_effects = ""
+        if has_stroke or has_glow or has_grad:
+            effects_parts = []
+            
+            # Stroke (обводка)
+            if has_stroke:
+                effects_parts.append(f"""
+                    // === STROKE (Обводка) ===
+                    var s = new ActionDescriptor();
+                    s.putBoolean(stringIDToTypeID("enabled"), true);
+                    s.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+                    s.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+                    s.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                    s.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                    s.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pointsUnit"), stroke_pt);
+                    var sc = new ActionDescriptor();
+                    sc.putDouble(stringIDToTypeID("red"), {s_r});
+                    sc.putDouble(stringIDToTypeID("green"), {s_g});
+                    sc.putDouble(stringIDToTypeID("blue"), {s_b});
+                    s.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), sc);
+                    fx.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), s);
+                """)
+            
+            # Glow (свечение)
+            if has_glow:
+                effects_parts.append(f"""
+                    // === OUTER GLOW (Свечение) ===
+                    var g = new ActionDescriptor();
+                    g.putBoolean(stringIDToTypeID("enabled"), true);
+                    g.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                    g.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                    var gc = new ActionDescriptor();
+                    gc.putDouble(stringIDToTypeID("red"), {gl_r});
+                    gc.putDouble(stringIDToTypeID("green"), {gl_g});
+                    gc.putDouble(stringIDToTypeID("blue"), {gl_b});
+                    g.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), gc);
+                    g.putEnumerated(stringIDToTypeID("glowTechnique"), stringIDToTypeID("matteTechnique"), stringIDToTypeID("softerMatte"));
+                    g.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {f(gl_spr)});
+                    g.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), blur_pt);
+                    fx.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), g);
+                """)
+            
+            # Gradient (градиент)
+            if has_grad:
+                # Blend mode mapping
+                blend_modes = {
+                    "normal": "normal", "multiply": "multiply", "screen": "screen",
+                    "overlay": "overlay", "softlight": "softLight", "hardlight": "hardLight",
+                    "colordodge": "colorDodge", "colorburn": "colorBurn",
+                    "darken": "darken", "lighten": "lighten", "difference": "difference",
+                    "exclusion": "exclusion", "hue": "hue", "saturation": "saturation",
+                    "color": "color", "luminosity": "luminosity"
+                }
+                blend_mode_js = blend_modes.get(gr_blend.lower(), "normal")
+                
+                # Gradient type mapping
+                grad_types = {
+                    "linear": "linear",
+                    "radial": "radial",
+                    "angle": "angle",
+                    "reflected": "reflected",
+                    "diamond": "diamond"
+                }
+                grad_type_js = grad_types.get(gr_tp.lower(), "linear")
+                
+                # Reverse gradient (swap colors)
+                if gr_rev:
+                    g1_r, g2_r = g2_r, g1_r
+                    g1_g, g2_g = g2_g, g1_g
+                    g1_b, g2_b = g2_b, g1_b
+                
+                align_js = "true" if gr_align_val else "false"
+                
+                effects_parts.append(f"""
+                    // === GRADIENT OVERLAY (Градиент) ===
+                    var gr = new ActionDescriptor();
+                    gr.putBoolean(stringIDToTypeID("enabled"), true);
+                    gr.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("{blend_mode_js}"));
+                    gr.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {f(gr_opac)});
+                    gr.putUnitDouble(stringIDToTypeID("angle"), stringIDToTypeID("angleUnit"), {f(gr_ang)});
+                    gr.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), {f(gr_scl)});
+                    gr.putBoolean(stringIDToTypeID("align"), {align_js});
+                    gr.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("gradientType"), stringIDToTypeID("{grad_type_js}"));
+                    
+                    var gDef = new ActionDescriptor();
+                    gDef.putString(stringIDToTypeID("name"), "AI_Custom");
+                    gDef.putEnumerated(stringIDToTypeID("gradientForm"), stringIDToTypeID("gradientForm"), stringIDToTypeID("customStops"));
+                    gDef.putDouble(stringIDToTypeID("interfaceIconFrameDimmed"), 4096.0);
+                    
+                    var clrs = new ActionList();
+                    var c1 = new ActionDescriptor();
+                    var col1 = new ActionDescriptor();
+                    col1.putDouble(stringIDToTypeID("red"), {g1_r});
+                    col1.putDouble(stringIDToTypeID("green"), {g1_g});
+                    col1.putDouble(stringIDToTypeID("blue"), {g1_b});
+                    c1.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col1);
+                    c1.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+                    c1.putInteger(stringIDToTypeID("location"), 0);
+                    c1.putInteger(stringIDToTypeID("midpoint"), 50);
+                    clrs.putObject(stringIDToTypeID("colorStop"), c1);
+                    
+                    var c2 = new ActionDescriptor();
+                    var col2 = new ActionDescriptor();
+                    col2.putDouble(stringIDToTypeID("red"), {g2_r});
+                    col2.putDouble(stringIDToTypeID("green"), {g2_g});
+                    col2.putDouble(stringIDToTypeID("blue"), {g2_b});
+                    c2.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col2);
+                    c2.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+                    c2.putInteger(stringIDToTypeID("location"), 4096);
+                    c2.putInteger(stringIDToTypeID("midpoint"), 50);
+                    clrs.putObject(stringIDToTypeID("colorStop"), c2);
+                    gDef.putList(stringIDToTypeID("colors"), clrs);
+                    
+                    var trn = new ActionList();
+                    var t1 = new ActionDescriptor();
+                    t1.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                    t1.putInteger(stringIDToTypeID("location"), 0);
+                    t1.putInteger(stringIDToTypeID("midpoint"), 50);
+                    trn.putObject(stringIDToTypeID("transparencyStop"), t1);
+                    var t2 = new ActionDescriptor();
+                    t2.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                    t2.putInteger(stringIDToTypeID("location"), 4096);
+                    t2.putInteger(stringIDToTypeID("midpoint"), 50);
+                    trn.putObject(stringIDToTypeID("transparencyStop"), t2);
+                    gDef.putList(stringIDToTypeID("transparency"), trn);
+                    
+                    gr.putObject(stringIDToTypeID("gradient"), stringIDToTypeID("gradientClassEvent"), gDef);
+                    fx.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gr);
+                """)
+            
+            effects_code = "\n                ".join(effects_parts)
+            jsx_effects = f"""
+            // === ПРИМЕНЕНИЕ ЭФФЕКТОВ ===
             function applyStyles() {{
-                 if (!{'true' if has_s or has_gl or has_gr else 'false'}) return;
-                 try {{
+                try {{
                     var d = new ActionDescriptor();
                     var r = new ActionReference();
                     r.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
                     r.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
                     d.putReference(stringIDToTypeID("null"), r);
-
+                    
                     var fx = new ActionDescriptor();
                     fx.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
-
-                    if ({'true' if has_s else 'false'}) {{
-                        var s = new ActionDescriptor();
-                        s.putBoolean(stringIDToTypeID("enabled"), true);
-                        s.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
-                        s.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
-                        s.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
-                        s.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-
-                        // Используем пересчитанный размер обводки
-                        s.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pointsUnit"), stroke_pt);
-
-                        var c = new ActionDescriptor();
-                        c.putDouble(stringIDToTypeID("red"), {s_r});
-                        c.putDouble(stringIDToTypeID("green"), {s_g});
-                        c.putDouble(stringIDToTypeID("blue"), {s_b});
-                        s.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), c);
-                        fx.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), s);
-                    }}
-
-                    if ({'true' if has_gl else 'false'}) {{
-                        var g = new ActionDescriptor();
-                        g.putBoolean(stringIDToTypeID("enabled"), true);
-                        g.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
-                        g.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-                        var c = new ActionDescriptor();
-                        c.putDouble(stringIDToTypeID("red"), {gl_r});
-                        c.putDouble(stringIDToTypeID("green"), {gl_g});
-                        c.putDouble(stringIDToTypeID("blue"), {gl_b});
-                        g.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), c);
-                        g.putEnumerated(stringIDToTypeID("glowTechnique"), stringIDToTypeID("matteTechnique"), stringIDToTypeID("softerMatte"));
-                        g.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {f(gl_spr)});
-
-                        // Используем пересчитанный размер свечения
-                        g.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), blur_pt); 
-
-                        fx.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), g);
-                    }}
-
-                    // Градиент не зависит от размера (он в процентах), его оставляем как есть
-                     if ({'true' if has_gr else 'false'}) {{
-                        var gr = new ActionDescriptor();
-                        gr.putBoolean(stringIDToTypeID("enabled"), true);
-                        gr.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
-                        gr.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-
-                        gr.putUnitDouble(stringIDToTypeID("angle"), stringIDToTypeID("angleUnit"), {f(gr_ang)});
-                        gr.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
-                        gr.putBoolean(stringIDToTypeID("align"), true);
-                        gr.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("gradientType"), stringIDToTypeID("linear"));
-
-                        var gDef = new ActionDescriptor();
-                        gDef.putString(stringIDToTypeID("name"), "AI_Custom");
-                        gDef.putEnumerated(stringIDToTypeID("gradientForm"), stringIDToTypeID("gradientForm"), stringIDToTypeID("customStops"));
-                        gDef.putDouble(stringIDToTypeID("interfaceIconFrameDimmed"), 4096.0);
-
-                        var clrs = new ActionList();
-                        var c1 = new ActionDescriptor();
-                        var col1 = new ActionDescriptor();
-                        col1.putDouble(stringIDToTypeID("red"), {g1_r});
-                        col1.putDouble(stringIDToTypeID("green"), {g1_g});
-                        col1.putDouble(stringIDToTypeID("blue"), {g1_b});
-                        c1.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col1);
-                        c1.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
-                        c1.putInteger(stringIDToTypeID("location"), 0);
-                        c1.putInteger(stringIDToTypeID("midpoint"), 50);
-                        clrs.putObject(stringIDToTypeID("colorStop"), c1);
-
-                        var c2 = new ActionDescriptor();
-                        var col2 = new ActionDescriptor();
-                        col2.putDouble(stringIDToTypeID("red"), {g2_r});
-                        col2.putDouble(stringIDToTypeID("green"), {g2_g});
-                        col2.putDouble(stringIDToTypeID("blue"), {g2_b});
-                        c2.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col2);
-                        c2.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
-                        c2.putInteger(stringIDToTypeID("location"), 4096);
-                        c2.putInteger(stringIDToTypeID("midpoint"), 50);
-                        clrs.putObject(stringIDToTypeID("colorStop"), c2);
-                        gDef.putList(stringIDToTypeID("colors"), clrs);
-
-                        var trn = new ActionList();
-                        var t1 = new ActionDescriptor();
-                        t1.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-                        t1.putInteger(stringIDToTypeID("location"), 0);
-                        t1.putInteger(stringIDToTypeID("midpoint"), 50);
-                        trn.putObject(stringIDToTypeID("transparencyStop"), t1);
-                        var t2 = new ActionDescriptor();
-                        t2.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-                        t2.putInteger(stringIDToTypeID("location"), 4096);
-                        t2.putInteger(stringIDToTypeID("midpoint"), 50);
-                        trn.putObject(stringIDToTypeID("transparencyStop"), t2);
-                        gDef.putList(stringIDToTypeID("transparency"), trn);
-
-                        gr.putObject(stringIDToTypeID("gradient"), stringIDToTypeID("gradientClassEvent"), gDef);
-                        fx.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gr);
-                    }}
-
+                    {effects_code}
                     d.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), fx);
                     executeAction(stringIDToTypeID("set"), d, DialogModes.NO);
-
-                 }} catch(e) {{ alert("STYLES ERROR: " + e); }}
+                }} catch(e) {{ alert("EFFECTS ERROR: " + e); }}
             }}
-
             applyStyles();
+            """
+        
+        # === ФИНАЛЬНАЯ СБОРКА JSX ===
+        jsx = f"""
+        (function() {{
+            {jsx_vars_code}
+            {jsx_base}
+            {jsx_typo_code}
+            {jsx_select}
+            {jsx_effects}
         }})();
         """
         return jsx
