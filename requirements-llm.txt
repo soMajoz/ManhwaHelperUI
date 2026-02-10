@@ -1,0 +1,5 @@
+# DeepSeek API для Paste Redakt (AI) — замена Perplexity MCP
+# Установка: pip install -r requirements-llm.txt
+# Токен в .env: DEEPSEEK_AUTH_TOKEN (или в переменных окружения)
+python-dotenv>=1.0.0
+git+https://github.com/xtekky/deepseek4free.git

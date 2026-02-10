@@ -1,2 +1,9 @@
 /debug_ocr/
 /dataset_updates/
+
+# Секреты (токены, ключи) — не коммитить
+.env
+.env.local
+manhwa_models/manhwa_segment_v1_large.pt
+manhwa_models/*.pt
+manhwa_models/*.pb

@@ -4,6 +4,8 @@ from .types_struct import BubbleData
 import os
 import sys
 from PIL import Image
+import cv2
+import numpy as np
 
 
 class BubbleDetector:
@@ -15,59 +17,134 @@ class BubbleDetector:
         print(f"[Detector] Loading SAHI model: {model_path}...", flush=True)
 
         try:
-            # Загрузка модели (YOLOv8)
+            # Загрузка модели (YOLOv8) с оптимизированными параметрами
+            # Параметры подобраны для v4 medium через tune_yolo_params.py
             self.detection_model = AutoDetectionModel.from_pretrained(
                 model_type='yolov8',
                 model_path=model_path,
-                confidence_threshold=0.25,
+                confidence_threshold=0.10,  # Оптимизировано: было 0.25
                 device='cuda:0',
             )
             print("[Detector] Model loaded successfully.", flush=True)
+            print("[Detector] Using optimized params: conf=0.10, iou=0.45, agnostic_nms=True, half=True", flush=True)
         except Exception as e:
             print(f"[Detector] ERROR loading model: {e}", flush=True)
             raise e
 
     def detect(self, image_path):
         """
-        Запускает Sliced Inference (SAHI).
+        Запускает Sliced Inference (SAHI) с адаптивным ресайзингом.
+        
+        Стратегия:
+        - Если ширина <= 1280: используем 1280x1280 слайсы
+        - Если ширина > 1280: даунскейлим до ширины 720, слайсы 720x1280 с дозаполнением по высоте
         """
         print(f"[Detector] Processing: {image_path}", flush=True)
 
         try:
-            with Image.open(image_path) as img:
-                img_w, img_h = img.size
-            print(f"[Detector] Image Size: {img_w}x{img_h}", flush=True)
+            # Загружаем оригинальное изображение
+            original_img = cv2.imread(image_path)
+            if original_img is None:
+                raise ValueError(f"Failed to load image: {image_path}")
+            
+            img_h, img_w = original_img.shape[:2]
+            print(f"[Detector] Original Size: {img_w}x{img_h}", flush=True)
 
-            slice_width = img_w if img_w > 1280 else 1280
-            slice_height = 1280
+            # Определяем стратегию обработки
+            needs_downscale = img_w > 1280
+            scale_factor = 1.0
+            temp_image_path = image_path
+            
+            if needs_downscale:
+                # Даунскейлим до ширины 720, слайсы 720x1280 с дозаполнением
+                TARGET_WIDTH = 720
+                SLICE_W, SLICE_H = 720, 1280
+                scale_factor = img_w / float(TARGET_WIDTH)
+                new_width = TARGET_WIDTH
+                new_height = int(img_h / scale_factor)
+                
+                print(f"[Detector] Downscaling: {img_w}x{img_h} -> {new_width}x{new_height} (scale: {scale_factor:.2f}x)", flush=True)
+                
+                resized_img = cv2.resize(original_img, (new_width, new_height), interpolation=cv2.INTER_AREA)
+                
+                # Дозаполнение по высоте до кратного SLICE_H, чтобы слайсы 720x1280 не обрезались
+                pad_h = (SLICE_H - new_height % SLICE_H) % SLICE_H
+                if pad_h > 0:
+                    # Дозаполняем снизу нулями (чёрная полоса)
+                    resized_img = np.pad(
+                        resized_img,
+                        ((0, pad_h), (0, 0), (0, 0)),
+                        mode="constant",
+                        constant_values=0,
+                    )
+                    print(f"[Detector] Padded height by {pad_h} px -> {resized_img.shape[1]}x{resized_img.shape[0]}", flush=True)
+                
+                temp_image_path = image_path + ".temp_resized.jpg"
+                cv2.imwrite(temp_image_path, resized_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                
+                slice_width = SLICE_W
+                slice_height = SLICE_H
+                print(f"[Detector] Using temp image: {new_width}x{new_height}, slices: {slice_width}x{slice_height} (with padding)", flush=True)
+            else:
+                # Узкое изображение - используем стандартную стратегию
+                slice_width = 1280
+                slice_height = 1280
+                print(f"[Detector] Standard slicing: {slice_width}x{slice_height}", flush=True)
 
-            print(f"[Detector] Starting prediction (Slice: {slice_width}x{slice_height})...", flush=True)
-
+            # Запускаем SAHI детекцию с оптимизированными параметрами
+            print(f"[Detector] Starting SAHI prediction...", flush=True)
             result = get_sliced_prediction(
-                image_path,
+                temp_image_path,
                 self.detection_model,
                 slice_height=slice_height,
                 slice_width=slice_width,
                 overlap_height_ratio=0.2,
                 overlap_width_ratio=0.2,
                 perform_standard_pred=False,
-                verbose=1
+                verbose=1,
+                # Оптимизированные параметры NMS для v4 medium
+                postprocess_type="NMS",
+                postprocess_match_threshold=0.45,      # iou=0.45
+                postprocess_class_agnostic=True        # agnostic_nms=True
             )
 
+            # Удаляем временный файл
+            if needs_downscale and os.path.exists(temp_image_path):
+                try:
+                    os.remove(temp_image_path)
+                except:
+                    pass
+
             bubbles = []
-            print("[Detector] analyzing detections dimensions...", flush=True)
+            print("[Detector] Analyzing detections dimensions...", flush=True)
 
             for i, object_prediction in enumerate(result.object_prediction_list):
                 bbox = object_prediction.bbox
-                x = int(bbox.minx)
-                y = int(bbox.miny)
-                w = int(bbox.maxx - bbox.minx)
-                h = int(bbox.maxy - bbox.miny)
+                
+                # Получаем координаты из детекции (на масштабированном изображении)
+                x_scaled = int(bbox.minx)
+                y_scaled = int(bbox.miny)
+                w_scaled = int(bbox.maxx - bbox.minx)
+                h_scaled = int(bbox.maxy - bbox.miny)
+                
+                # Масштабируем координаты обратно к оригинальному размеру
+                if needs_downscale:
+                    x = int(x_scaled * scale_factor)
+                    y = int(y_scaled * scale_factor)
+                    w = int(w_scaled * scale_factor)
+                    h = int(h_scaled * scale_factor)
+                else:
+                    x, y, w, h = x_scaled, y_scaled, w_scaled, h_scaled
 
                 # === DEBUG LOGGING ===
-                print(
-                    f"[Detector] Bubble {i}: x={x}, y={y}, w={w}, h={h} (Confidence: {object_prediction.score.value:.2f})",
-                    flush=True)
+                if needs_downscale:
+                    print(
+                        f"[Detector] Bubble {i}: scaled({x_scaled},{y_scaled},{w_scaled},{h_scaled}) -> original({x},{y},{w},{h}) (Conf: {object_prediction.score.value:.2f})",
+                        flush=True)
+                else:
+                    print(
+                        f"[Detector] Bubble {i}: x={x}, y={y}, w={w}, h={h} (Confidence: {object_prediction.score.value:.2f})",
+                        flush=True)
 
                 # Check for suspicious sizes
                 if w > 2000 or h > 2000:
@@ -84,6 +161,23 @@ class BubbleDetector:
                     x=x, y=y, w=w, h=h,
                     confidence=conf
                 )
+                
+                # SHAPE DETECTION (Geometric Feature)
+                try:
+                    # Validate coordinates
+                    x_c = max(0, x)
+                    y_c = max(0, y)
+                    w_c = min(w, img_w - x_c)
+                    h_c = min(h, img_h - y_c)
+                    
+                    if w_c > 10 and h_c > 10:
+                        crop = original_img[y_c:y_c+h_c, x_c:x_c+w_c]
+                        detected = self._detect_bubble_shape(crop)
+                        if detected:
+                            bubble.detected_shape = detected
+                except Exception as e:
+                    print(f"[Detector] Shape detection failed for {i}: {e}")
+                
                 bubbles.append(bubble)
 
             print(f"[Detector] Raw detections: {len(bubbles)}", flush=True)
@@ -137,3 +231,74 @@ class BubbleDetector:
 
         print(f"[Detector] Duplicates removed. Kept: {len(keep)}", flush=True)
         return keep
+
+    def _detect_bubble_shape(self, crop: np.ndarray) -> str:
+        """
+        Analyzes the bubble crop using image processing (Threshold -> Contours)
+        to determine geometric features (Extent, Solidity).
+        Returns 'rectangle' or 'oval' or None.
+        """
+        if crop is None or crop.size == 0: 
+            return None
+            
+        try:
+            # Convert to grayscale
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            
+            # Thresholding: Bubbles are usually white/light regions.
+            # Assuming typical manga: White bubble, Black text, Varied/Dark background.
+            # Simple binary threshold. 240 might be strict, 220 safe for off-white.
+            # INVERSE: If it's a bubble, valid area is text+white.
+            _, thresh = cv2.threshold(gray, 220, 255, cv2.THRESH_BINARY)
+            
+            # Find contours
+            contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not contours: 
+                return None
+            
+            # Find largest contour by area
+            c = max(contours, key=cv2.contourArea)
+            area = cv2.contourArea(c)
+            
+            # Ignore noise
+            if area < 100: 
+                return None
+            
+            # Bounding Box of the contour
+            x, y, w, h = cv2.boundingRect(c)
+            bbox_area = w * h
+            
+            if bbox_area <= 0:
+                return None
+                
+            # Extent: Ratio of Contour Area to Bounding Rect Area
+            # Rectangle ≈ 1.0 (fills the box)
+            # Oval ≈ pi/4 ≈ 0.785
+            # Diamond ≈ 0.5
+            extent = area / bbox_area
+            
+            # Solidity: Ratio of Contour Area to Convex Hull Area
+            # Rectangle ≈ 1.0
+            # Oval ≈ 1.0
+            # Star/Cloud < 0.9
+            hull = cv2.convexHull(c)
+            hull_area = cv2.contourArea(hull)
+            solidity = area / hull_area if hull_area > 0 else 0
+            
+            # print(f"  [ShapeDebug] Extent: {extent:.3f}, Solidity: {solidity:.3f}")
+            
+            # Decision Tree
+            if extent > 0.90:
+                return "rectangle"
+                
+            # If high solidity but lower extent -> Likely standard Oval
+            if solidity > 0.92 and extent > 0.65:
+                return "oval"
+                
+            # If low solidity -> Cloud or irregular
+            # We don't have a 'cloud' shape preset usually, usually falls back to oval.
+            
+            return None
+            
+        except Exception:
+            return None

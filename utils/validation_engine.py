@@ -108,3 +108,13 @@ class ValidationEngine:
 
 # Глобальный инстанс
 validation_engine = ValidationEngine()
+
+
+def is_vector_available() -> bool:
+    """Проверить, доступно ли векторное сопоставление (sentence-transformers и модель загружены)."""
+    try:
+        eng = validation_engine
+        val = getattr(eng, "validator", None)
+        return val is not None and getattr(val, "model", None) is not None
+    except Exception:
+        return False

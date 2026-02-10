@@ -1,0 +1,32 @@
+# ManhwaHelperUI — основные зависимости
+# Рекомендуемый порядок: scripts\install_venv.ps1 (сначала paddlepaddle-gpu, torch+cu121, потом остальное)
+
+# --- Базовые (Paddle/PaddleOCR могут поставить свои версии numpy/opencv) ---
+numpy>=1.21.0
+Pillow>=9.0.0
+opencv-python>=4.5.0
+
+# --- UI ---
+PyQt6>=6.4.0
+
+# --- Windows: Photoshop COM ---
+pywin32>=305
+
+# --- OCR (PaddleOCR тянет paddle; paddle лучше ставить отдельно под CUDA) ---
+paddleocr>=2.7.0
+
+# --- Детекция (YOLO + SAHI; torch лучше ставить отдельно под CUDA) ---
+ultralytics>=8.0.0
+sahi>=0.11.0
+
+# --- OCR опционально ---
+easyocr>=1.7.0
+
+# --- Утилиты ---
+python-dotenv>=1.0.0
+
+# --- Typesetting (core/typesetting): HarfBuzz, FreeType, hyphenation, geometry ---
+uharfbuzz>=0.25.0
+freetype-py>=2.4.0
+pyphen>=0.14.0
+shapely>=2.0.0

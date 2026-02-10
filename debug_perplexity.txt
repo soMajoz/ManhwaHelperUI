@@ -1,0 +1,20 @@
+# === SENT TO MODEL (message) ===
+
+BUBBLES (OCR in order): 1: I'LL GO. OPEN THE GATE. | 2: WHAT? DON'T YOU SEE THE SITUATION?! | 3: HOW CAN WE OPEN THE GATE WHEN | 4: THAT SNAKE, I'LL STOP IT. | 5: PLEASE TRUST ME, LLY. | 6: (empty) | 7: ..DAMN IT, FINE! IT's DO OR DIE ANWAY! | 8: OPEN THE GATE! NOW-! | 9: CHIP AT IT A BIT MORE! | 10: Y N IT's ALMOST BROKEN! JUST A BIT MORE, SOMEHOW..! | 11: FUCK, FUCK, FUCK! | 12: FOR THE PAST HOUR, | 13: WE'VE BEEN DOING OUR BEST. | 14: BUT.. REDAKT LINES (in order): 1: Я пошёл. Откройте врата. | 2: Что? Ты не осознаёшь ситуацию?! | 3: Как мы можем открыть врата!.. | 4: Эта змея, я её остановлю. | 5: Доверься мне, Лили. | 6: ... | 7: Чёрт, ладно! Всё равно альтернатива – смерть! | 8: Открыть врата! Сейчас же! | 9: Лого | 10: Уже почти, давайте! | 11: Ещё немного, и мы сломаем эту хрень! | 12: Бля, бля, бля, бля!.. | 13: За прошлый час... | 14: Мы трудились изо всех сил. | 15: Но... | 16: Прогресс разрушения Ёрмунганда | 17: Второе ядро 100% | 18: третье ядро 100% | 19: первое ядро 99% TASK: Match each bubble to one redakt line by reading order. Output ONLY mapping lines, one per bubble. Format: bubble_index TAB redakt_index (1-based) or bubble_index TAB unrecognized_text. OUTPUT:
+
+# === EXTRACTED RESPONSE ===
+
+1 1
+2 2
+3 3
+4 4
+5 5
+6 6
+7 7
+8 8
+9 11
+10 10
+11 12
+12 13
+13 14
+14 15

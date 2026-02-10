@@ -1,4 +1,4 @@
-﻿import os
+import os
 
 
 def fix_encoding(file_path):

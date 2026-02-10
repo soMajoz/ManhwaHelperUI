@@ -1,0 +1,22 @@
+{
+  "bubbles_to_match": 3,
+  "redakt_pool": 8,
+  "matches_count": 3,
+  "matches": [
+    {
+      "bubble_id": 0,
+      "redakt_index": 3,
+      "score": 0.5854793787002563
+    },
+    {
+      "bubble_id": 1,
+      "redakt_index": 6,
+      "score": 0.3559395372867584
+    },
+    {
+      "bubble_id": 2,
+      "redakt_index": 7,
+      "score": 0.3040265440940857
+    }
+  ]
+}

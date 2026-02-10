@@ -167,11 +167,29 @@ class BubbleItem(QGraphicsRectItem):
             class_menu.addAction(action)
 
         menu.addSeparator()
+        edit_text_action = QAction("Изменить текст / Edit text", menu)
+        edit_text_action.triggered.connect(self._edit_text_action)
+        menu.addAction(edit_text_action)
+        ocr_action = QAction("Распознать (OCR) этот бабл", menu)
+        ocr_action.triggered.connect(self._ocr_bubble_action)
+        menu.addAction(ocr_action)
+        menu.addSeparator()
         del_action = QAction("Delete Box", menu)
         del_action.triggered.connect(self.delete_item_action)
         menu.addAction(del_action)
         menu.exec(event.screenPos())
         event.accept()
+
+    def _edit_text_action(self):
+        if getattr(self.view, "on_bubble_edit_text_requested", None):
+            self.view.on_bubble_edit_text_requested(
+                self.bubble_data.id,
+                (self.bubble_data.text_content or "").strip()
+            )
+
+    def _ocr_bubble_action(self):
+        if getattr(self.view, "on_bubble_ocr_requested", None):
+            self.view.on_bubble_ocr_requested(self.bubble_data.id)
 
     def change_class_action(self, new_cls_id):
         if new_cls_id != self.cls_id:
@@ -281,6 +299,16 @@ class BubbleItem(QGraphicsRectItem):
         if self.is_resizing:
             self.is_resizing = False
             if self.rect() != self.start_rect:
+                # Обновляем Undo-стек
                 cmd = TransformCommand(self, self.start_rect, self.rect())
                 self.view.undo_stack.push(cmd)
+
+                # СИНХРОНИЗАЦИЯ КООРДИНАТ С BubbleData
+                # Важно для экспорта: используем финальные координаты из Canvas,
+                # а не исходные координаты детекции.
+                r = self.rect()
+                self.bubble_data.x = int(r.x())
+                self.bubble_data.y = int(r.y())
+                self.bubble_data.w = int(r.width())
+                self.bubble_data.h = int(r.height())
         super().mouseReleaseEvent(event)

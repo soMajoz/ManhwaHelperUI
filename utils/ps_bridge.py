@@ -136,8 +136,20 @@ class PhotoshopClient:
         if not self.app or len(self.app.documents) == 0: return
 
         try:
+            # Проверка что style передан
+            if style is None:
+                print("[PS DEBUG] WARNING: style is None, using defaults", flush=True)
+                style = {}  # Используем пустой словарь для дефолтных значений
+            
             def s_get(attr, default=None):
-                val = style.get(attr, default) if isinstance(style, dict) else getattr(style, attr, default)
+                if isinstance(style, dict):
+                    val = style.get(attr, default)
+                else:
+                    # Для dataclass объектов используем getattr
+                    val = getattr(style, attr, default)
+                    # Отладка для anti_alias_method
+                    if attr == "anti_alias_method":
+                        print(f"[PS DEBUG] s_get('{attr}') = '{val}' (default: '{default}'), style type: {type(style).__name__}", flush=True)
                 return val
 
             x, y = bubble_data.x, bubble_data.y
@@ -146,7 +158,13 @@ class PhotoshopClient:
             if bubble_data.text_color and bubble_data.text_color != "#000000":
                 final_text_color = bubble_data.text_color
             else:
-                final_text_color = s_get('color_hex', '#000000')
+                # Получаем color_hex из пресета (может быть с # или без, _hex_to_rgb обработает оба варианта)
+                color_from_preset = s_get('color_hex', '000000')
+                # Если из JSON пришло без #, добавляем для единообразия
+                if color_from_preset and not color_from_preset.startswith('#'):
+                    final_text_color = '#' + color_from_preset
+                else:
+                    final_text_color = color_from_preset or '#000000'
             tc_r, tc_g, tc_b = self._hex_to_rgb(final_text_color)
 
             # STROKE
@@ -162,7 +180,10 @@ class PhotoshopClient:
                 s_size = float(bubble_data.stroke_width)
             elif preset_st:
                 has_stroke = True
-                c = st_obj.color_hex if hasattr(st_obj, 'color_hex') else st_obj.get('color_hex', '#FFFFFF')
+                c = st_obj.color_hex if hasattr(st_obj, 'color_hex') else st_obj.get('color_hex', 'FFFFFF')
+                # Убеждаемся что цвет в правильном формате (без #, _hex_to_rgb сам обработает)
+                if isinstance(c, str) and c.startswith('#'):
+                    c = c.lstrip('#')
                 sc_r, sc_g, sc_b = self._hex_to_rgb(c)
                 s_size = float(st_obj.size if hasattr(st_obj, 'size') else st_obj.get('size', 2))
 
@@ -193,7 +214,9 @@ class PhotoshopClient:
                 has_grad = True
                 gr1_r, gr1_g, gr1_b = self._hex_to_rgb(bubble_data.gradient_color1)
                 gr2_r, gr2_g, gr2_b = self._hex_to_rgb(bubble_data.gradient_color2)
-                gr_angle = float(getattr(bubble_data, 'gradient_angle', 90.0))
+                print(f"[PS] Gradient colors: {bubble_data.gradient_color1} -> {bubble_data.gradient_color2} (RGB: {gr1_r},{gr1_g},{gr1_b} -> {gr2_r},{gr2_g},{gr2_b})", flush=True)
+                ang = float(getattr(bubble_data, 'gradient_angle', 90.0))
+                gr_angle = 90.0 - ang
                 gr_blend_mode = getattr(bubble_data, 'gradient_blend_mode', 'normal')
                 gr_opacity = float(getattr(bubble_data, 'gradient_opacity', 100.0))
                 gr_reverse = getattr(bubble_data, 'gradient_reverse', False)
@@ -201,27 +224,55 @@ class PhotoshopClient:
                 gr_scale = float(getattr(bubble_data, 'gradient_scale', 100.0))
                 gr_type = getattr(bubble_data, 'gradient_type', 'linear')
 
-            text_content = bubble_data.text_content or "..."
-            
+            # Экспорт в Photoshop без ведущей * (если идёт * и после неё текст — убираем *)
+            raw = (bubble_data.text_content or "empty text").strip()
+            if raw.startswith("*"):
+                raw = raw[1:].lstrip()
+            text_content = raw or "empty text"
+
             # --- Typography Settings ---
+            # Отладка: проверяем значение anti_alias_method из пресета
+            anti_alias_value = s_get("anti_alias_method", "sharp")
+            if anti_alias_value != "sharp":
+                print(f"[PS] Using anti_alias_method from preset: '{anti_alias_value}'", flush=True)
+            else:
+                print(f"[PS] Using default anti_alias_method: 'sharp' (preset value: {repr(anti_alias_value)})", flush=True)
+
+            # Коррекция leading: в пресетах используется строка "auto",
+            # которая в старой логике означала "не задавать явное значение".
+            raw_leading = s_get("leading", None)
+            if isinstance(raw_leading, str) and raw_leading.lower() == "auto":
+                leading_val = None
+            else:
+                leading_val = raw_leading
+
             typo_params = {
-                'anti_alias': s_get("anti_alias_method", "sharp"),
+                'anti_alias': anti_alias_value,
                 'hyphenation': s_get("hyphenation", None),
                 'hanging_punctuation': s_get("hanging_punctuation", None),
                 'faux_bold': s_get("faux_bold", None),
                 'faux_italic': s_get("faux_italic", None),
                 'kerning': s_get("kerning", None),  # 'optical', 'metrics', или число
                 'tracking': s_get("tracking", None),  # число
-                'leading': s_get("leading", None),  # None = auto, или число
+                'leading': leading_val,  # None = auto, число = явно заданный интерлиньяж
                 'horizontal_scale': s_get("horizontal_scale", None),  # процент, None = 100
                 'vertical_scale': s_get("vertical_scale", None),  # процент, None = 100
                 'baseline_shift': s_get("baseline_shift", None),  # смещение в пунктах
             }
+            # Определяем размер шрифта: приоритет computed_font_size -> font_size из пресета
+            computed_size = getattr(bubble_data, 'computed_font_size', None)
+            preset_size = s_get("font_size", 12)
+            final_size = computed_size if computed_size else preset_size
+            
+            if computed_size:
+                print(f"[PS] Bubble #{bubble_data.id}: Using computed font size {computed_size}pt (preset was {preset_size}pt)", flush=True)
+            else:
+                print(f"[PS] Bubble #{bubble_data.id}: Using preset font size {preset_size}pt (no computed size)", flush=True)
 
             jsx = self._build_jsx_stringid(
                 text=text_content,
                 font=s_get("font_name", "ArialMT"),
-                size=s_get("font_size", 12),
+                size=final_size,
                 just=s_get("justification", "center"),
                 tc=(tc_r, tc_g, tc_b),
                 rect=(x, y, w, h),
@@ -253,6 +304,7 @@ class PhotoshopClient:
         
         # Anti-Alias Map
         aa_method = typo.get('anti_alias', 'sharp')
+        print(f"[PS DEBUG] _build_jsx_stringid: aa_method from typo_params = '{aa_method}'", flush=True)
         aa_map = {
             "none": "AntiAlias.NONE",
             "sharp": "AntiAlias.SHARP",
@@ -261,6 +313,10 @@ class PhotoshopClient:
             "smooth": "AntiAlias.SMOOTH"
         }
         js_aa = aa_map.get(aa_method.lower(), "AntiAlias.SHARP")
+        if aa_method.lower() not in aa_map:
+            print(f"[PS DEBUG] WARNING: aa_method '{aa_method}' not found in map, using default 'AntiAlias.SHARP'", flush=True)
+        else:
+            print(f"[PS DEBUG] Mapped '{aa_method}' -> {js_aa}", flush=True)
 
         safe_text = TextUtils.sanitize_safe_text(safe_text)
         layer_name = safe_text

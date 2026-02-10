@@ -26,24 +26,24 @@ from PIL import Image
 
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QPushButton, QLabel, QFileDialog, QMessageBox,
-                             QComboBox, QFrame, QButtonGroup)
+                             QComboBox, QFrame, QButtonGroup, QMenuBar, QMenu)
 from PyQt6.QtCore import Qt, QSize, QSettings
 from PyQt6.QtGui import QIcon, QAction
 
 # === ИМПОРТЫ ===
 from UI.canvas import EditorCanvas, ToolMode
 from UI.workers import ScanWorker
-from UI.dialogs import NestedValidationDialog, TextCorrectionDialog, ResultDialog
+from UI.dialogs import NestedValidationDialog, TextCorrectionDialog, ResultDialog, StyleCalibrationDialog
 
 from utils.detector import BubbleDetector
 from utils.text_presets import PresetManager
 from utils.ocr import OCRHandler
-from utils.style_detection import StyleDetector
+from utils.yolo_style_detector import YOLOStyleDetectorConfig
 from utils.ps_bridge import PhotoshopClient
 from utils.conflict_resolver import ConflictResolver
 from utils.redakt_manager import RedaktManager
 from utils.dataset_utils import get_dataset_saver
-from UI.workers import SmartPasteWorker
+from UI.workers import SmartPasteWorker, StyleDetectionWorker
 # from UI.perplexity_worker import PerplexityWorker  # Удалено
 from PyQt6.QtWidgets import QTextEdit, QDialog, QInputDialog
 
@@ -84,7 +84,9 @@ class MainWindow(QMainWindow):
         self.redakt_manager = RedaktManager()
         self.current_ps_page = 1
         self.clean_bugs_executed = False
-        self.style_detection_executed = False  # НОВОЕ: флаг для Detect Styles
+        self.style_detection_executed = False
+        self._style_detector_config = YOLOStyleDetectorConfig()  # Калибровка без перезапуска
+        self.yolo_style_detector = None
 
         # --- 2. GUI LAYOUT ---
         self.central_widget = QWidget()
@@ -95,6 +97,7 @@ class MainWindow(QMainWindow):
         self.main_layout.setSpacing(0)
 
         self.canvas = EditorCanvas()
+        self.setup_menu_bar()
         self.setup_left_toolbar()
         self.setup_center_area()
 
@@ -132,6 +135,22 @@ class MainWindow(QMainWindow):
             winsound.MessageBeep(flag)
         except:
             pass
+
+    def setup_menu_bar(self):
+        """Меню: Debug -> Style Calibration (калибровка без перезапуска)."""
+        menu_bar = QMenuBar(self)
+        self.setMenuBar(menu_bar)
+        debug_menu = menu_bar.addMenu("Debug")
+        act_calibration = QAction("Style Calibration (YOLO-seg)...", self)
+        act_calibration.setShortcut("Ctrl+Shift+C")
+        act_calibration.triggered.connect(self._open_style_calibration)
+        debug_menu.addAction(act_calibration)
+
+    def _open_style_calibration(self):
+        """Открыть диалог калибровки стилей."""
+        dlg = StyleCalibrationDialog(self._style_detector_config, parent=self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def setup_left_toolbar(self):
         """Создает узкую вертикальную полосу инструментов слева"""
@@ -280,6 +299,15 @@ class MainWindow(QMainWindow):
         self.btn_clean.setStyleSheet(
             self.btn_clean.styleSheet() + "QPushButton { color: #ffd700; border: 1px solid #776e00; }")
         top_layout.addWidget(self.btn_clean)
+
+        # 3b. Detect Styles (YOLO-seg manhwa_segment_v1_large.pt)
+        self.btn_styles = QPushButton("🎨 Detect Styles")
+        self.btn_styles.setToolTip("YOLO-seg: text/outline/glow (manhwa_segment_v1_large.pt)")
+        self.btn_styles.clicked.connect(self.start_style_detection)
+        self.style_button(self.btn_styles)
+        self.btn_styles.setStyleSheet(
+            self.btn_styles.styleSheet() + "QPushButton { color: #bb88ff; border: 1px solid #6644aa; }")
+        top_layout.addWidget(self.btn_styles)
 
         # 4. Load Redakt
         self.btn_redakt = QPushButton("📝 Load Redakt")
@@ -586,6 +614,11 @@ class MainWindow(QMainWindow):
                         print(f"[Main] Bubble {i}: Running OCR on ROI {w}x{h}...", flush=True)
                         text = self.ocr_handler.detect_text(roi_np)
 
+                        if text is None:
+                            print(f"[Main] Invalid OCR for bubble {bubble.id}. Removing detection.", flush=True)
+                            if hasattr(self.canvas, 'remove_bubble_by_id'):
+                                self.canvas.remove_bubble_by_id(bubble.id)
+                            continue
                         if not text or len(text.strip()) == 0:
                             print(f"[Main] Empty OCR for bubble {bubble.id}. Asking user...", flush=True)
                             # Для диалога тоже передаем маленький ROI
@@ -724,7 +757,7 @@ class MainWindow(QMainWindow):
                 bubble_data = item.bubble_data
 
                 # 1. УДАЛЕНИЕ ПУСТЫХ БАБЛОВ
-                if not bubble_data.text_content or len(bubble_data.text_content.strip()) == 0:
+                if not bubble_data.text_content or len(str(bubble_data.text_content).strip()) == 0:
                     print(f"[DEBUG] Bubble #{bubble_data.id}: EMPTY - removing")
                     
                     # Сохраняем пустые детекции в dataset (ложные срабатывания модели)
@@ -773,99 +806,47 @@ class MainWindow(QMainWindow):
 
     def start_style_detection(self):
         """
-        ИСПРАВЛЕННЫЙ АНАЛИЗ СТИЛЕЙ (V2 High Precision):
-        Использует OpenCV для точного анализа обводки, свечения и градиентов.
+        АНАЛИЗ СТИЛЕЙ (YOLO-seg) — запуск в фоне, UI не блокируется.
         """
         if not self.canvas.current_bubbles:
             QMessageBox.information(self, "Info", "No bubbles to analyze")
             return
 
-        # btn_styles removed
-        self.statusBar().showMessage("Analyzing styles (Advanced)...")
-        print("[DEBUG] Starting Advanced Style Detection...\n")
+        img_path = self.canvas.current_image_path
+        if not img_path or not os.path.exists(img_path):
+            QMessageBox.warning(self, "Error", "No image loaded")
+            return
 
-        try:
-            analyzed_count = 0
+        self.btn_styles.setEnabled(False)
+        self.statusBar().showMessage("Analyzing styles (YOLO-seg)...")
+        print("[DEBUG] Starting YOLO-seg Style Detection (background)...\n")
 
-            # Загружаем оригинальное изображение
-            img_path = self.canvas.current_image_path
-            full_img = None
+        self._style_worker = StyleDetectionWorker(
+            img_path,
+            list(self.canvas.current_bubbles),
+            self._style_detector_config,
+        )
+        self._style_worker.progress.connect(self._on_style_progress)
+        self._style_worker.finished.connect(self._on_style_finished)
+        self._style_worker.error.connect(self._on_style_error)
+        self._style_worker.start()
 
-            if img_path and os.path.exists(img_path):
-                try:
-                    # Читаем через numpy, чтобы поддержать пути с кириллицей/символами
-                    with open(img_path, 'rb') as f:
-                        img_bytes = f.read()
-                    nparr = np.frombuffer(img_bytes, np.uint8)
-                    full_img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                except Exception as e:
-                    print(f"[WARNING] Could not load image: {e}")
+    def _on_style_progress(self, current: int, total: int):
+        self.statusBar().showMessage(f"Style Detection: {current}/{total}...", 1000)
 
-            if full_img is None:
-                print("[ERROR] Cannot proceed without valid image.")
-                self.statusBar().showMessage("Error: Could not load image", 5000)
-                # btn_styles removed
-                return
+    def _on_style_finished(self, analyzed_count: int):
+        self.style_detection_executed = True
+        self.btn_styles.setEnabled(True)
+        self.statusBar().showMessage(f"Style Detection: {analyzed_count} bubbles done", 5000)
+        self.canvas.update()
+        self.play_notification(True)
+        print(f"\n[DEBUG] Style Detection complete: {analyzed_count} bubbles")
 
-            # Инициализация детектора (если еще не создан)
-            # Предполагается, что self.style_detector = StyleDetector() уже где-то есть
-            # или создаем локально:
-            if not hasattr(self, 'style_detector'):
-                from utils.style_detection import StyleDetector
-                self.style_detector = StyleDetector()
-
-            # Анализируем каждый бабл
-            for item in self.canvas.current_bubbles:
-                bubble_data = item.bubble_data
-
-                # Важно: пропускаем баблы, которые невидимы или слишком малы
-                if bubble_data.w < 5 or bubble_data.h < 5:
-                    continue
-
-                print(f"[DEBUG] Analyzing bubble #{bubble_data.id}...")
-
-                try:
-                    # Передаем ПОЛНОЕ изображение и координаты
-                    # Детектору нужен контекст вокруг (padding) для поиска Glow
-                    bbox = (bubble_data.x, bubble_data.y, bubble_data.w, bubble_data.h)
-
-                    # Получаем словарь стилей
-                    detected_styles = self.style_detector.detect_styles(full_img, bbox)
-
-                    # Обновляем BubbleData одной командой
-                    bubble_data.update_from_style_detector(detected_styles)
-
-                    # Лог для отладки
-                    log_msg = f"  -> Color: {bubble_data.text_color}"
-                    if bubble_data.stroke_enabled:
-                        log_msg += f", Stroke: {bubble_data.stroke_width:.1f}px"
-                    if bubble_data.glow_enabled:
-                        log_msg += f", Glow: {bubble_data.glow_size:.1f}px"
-                    if bubble_data.gradient_enabled:
-                        log_msg += f", Grad: {bubble_data.gradient_angle:.0f}°"
-                    print(log_msg)
-
-                    analyzed_count += 1
-
-                except Exception as e:
-                    print(f"[ERROR] Failed to analyze bubble #{bubble_data.id}: {e}")
-                    import traceback
-                    traceback.print_exc()
-
-            self.style_detection_executed = True
-            print(f"\n[DEBUG] Style Detection complete:")
-            print(f"  - Analyzed: {analyzed_count}")
-
-            self.statusBar().showMessage(f"Style Detection: Analyzed {analyzed_count} bubbles", 5000)
-            self.play_notification(True)
-
-        except Exception as e:
-            print(f"[ERROR] Style Detection error: {e}")
-            self.statusBar().showMessage("Style Detection error!", 5000)
-            self.play_notification(False)
-        finally:
-            self.btn_styles.setEnabled(True)
-            self.canvas.update()
+    def _on_style_error(self, msg: str):
+        self.btn_styles.setEnabled(True)
+        QMessageBox.warning(self, "Error", f"Style Detection failed: {msg}")
+        self.statusBar().showMessage("Style Detection error!", 5000)
+        self.play_notification(False)
 
     # Perplexity Validation - УДАЛЕНО
 

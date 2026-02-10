@@ -1,7 +1,7 @@
 from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 from PyQt6.QtGui import QPainter, QBrush, QColor, QPen, QKeySequence, QUndoStack, QPixmap, QPainterPath, QWheelEvent, \
     QImageReader
-from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtCore import Qt, QRectF, QRect, QPoint
 import os
 import cv2
 import numpy as np
@@ -18,6 +18,7 @@ class EditorCanvas(QGraphicsView):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scene = QGraphicsScene(self)
+        self.scene.setBackgroundBrush(QBrush(QColor("#1E1E1E")))  # тёмный фон вместо клетки прозрачности
         self.setScene(self.scene)
         self.undo_stack = QUndoStack(self)
 
@@ -26,6 +27,8 @@ class EditorCanvas(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        # Полная перерисовка viewport при любом обновлении — убирает «призраки» удалённых детекций при зуме
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
 
         self.image_item = None
         self.dimmer_item = None
@@ -39,6 +42,13 @@ class EditorCanvas(QGraphicsView):
 
         self.temp_rect_item = None
         self.create_start_pos = None
+        
+        # Callbacks для синхронизации с repository (для зарефакторенной версии)
+        self.on_bubble_deleted_callback = None
+        self.on_bubble_created_callback = None
+        # ПКМ по баблу: редактирование текста и OCR этого бабла
+        self.on_bubble_edit_text_requested = None   # (bubble_id, current_text) -> None
+        self.on_bubble_ocr_requested = None        # (bubble_id) -> None
 
     def setup_actions(self):
         self.undo_action = self.undo_stack.createUndoAction(self, "Undo")
@@ -172,6 +182,38 @@ class EditorCanvas(QGraphicsView):
 
         self.set_tool(self.current_tool)
 
+    def clear_canvas(self):
+        """
+        Полностью очищает canvas: изображение, баблы, состояние undo.
+        Используется при переключении страниц Photoshop.
+        """
+        self.scene.clear()
+        self.undo_stack.clear()
+        self.current_bubbles = []
+        self.selected_bubble = None
+        self.image_item = None
+        self.dimmer_item = None
+        self.current_image_path = None
+
+    def set_bubbles(self, bubbles, image_path=None):
+        """
+        Установить bubbles на canvas (для интеграции с ViewModel).
+        Загружает изображение (если указан путь) и добавляет bubbles.
+        
+        Args:
+            bubbles: Список BubbleData объектов
+            image_path: Путь к изображению (опционально, если уже загружено)
+        """
+        # Загрузить / обновить изображение, если указан путь.
+        # ВАЖНО: всегда перезагружаем, даже если путь тот же (temp_scan.png),
+        # иначе новые сканы будут "наклеиваться" поверх старого изображения.
+        if image_path:
+            self.load_image(image_path)
+        
+        # Добавить bubbles
+        if bubbles:
+            self.add_boxes(bubbles)
+    
     def add_boxes(self, bubbles):
         """Добавляет список баблов на сцену"""
         
@@ -187,6 +229,16 @@ class EditorCanvas(QGraphicsView):
             
             self.current_bubbles.append(item)
         self.refresh_dimmer_state()
+
+    def get_bubble_global_rect(self, bubble_id: int):
+        """Возвращает QRect бабла в глобальных координатах экрана (для линий к панели редакта)."""
+        for item in self.current_bubbles:
+            if hasattr(item, 'bubble_data') and item.bubble_data.id == bubble_id:
+                r = item.mapRectToScene(item.rect())
+                view_rect = self.mapFromScene(r).boundingRect()
+                top_left = self.mapToGlobal(QPoint(int(view_rect.left()), int(view_rect.top())))
+                return QRect(top_left.x(), top_left.y(), int(view_rect.width()), int(view_rect.height()))
+        return None
 
     # --- НОВЫЙ МЕТОД: Обновление текста бабла (для ручной правки) ---
     def update_bubble_text(self, bubble_id, text):
@@ -243,7 +295,12 @@ class EditorCanvas(QGraphicsView):
             if item in self.current_bubbles: 
                 self.current_bubbles.remove(item)
             
-            # Сброс визуала перед удалением
+            # Инвалидируем область до удаления (пока item ещё в сцене), чтобы убрать «призрак» при зуме
+            try:
+                r = item.mapRectToScene(item.rect())
+                self.scene.invalidate(r)
+            except Exception:
+                pass
             item.set_editing(False)
             item.setSelected(False)
             self.scene.removeItem(item)
@@ -252,10 +309,15 @@ class EditorCanvas(QGraphicsView):
                 self.selected_bubble = None
                 self.reset_interactive_mode()
             
-            # ФИКС: Принудительное обновление сцены после удаления
+            # Синхронизация с repository (для зарефакторенной версии)
+            if hasattr(item, 'bubble_data') and self.on_bubble_deleted_callback:
+                bubble_id = item.bubble_data.id
+                if bubble_id is not None:
+                    self.on_bubble_deleted_callback(bubble_id)
+            
             self.refresh_dimmer_state()
-            self.scene.update()  # Обновляем сцену
-            self.viewport().update()  # Обновляем viewport
+            self.scene.update()
+            self.viewport().update()
 
     def reset_interactive_mode(self):
         for b in self.current_bubbles:
@@ -403,5 +465,7 @@ class EditorCanvas(QGraphicsView):
             # Обновляем размер текста во всех баблах
             for bubble in self.current_bubbles:
                 bubble.update_label_scale(new_scale)
+            # Принудительная перерисовка после зума, чтобы не оставалось артефактов удалённых детекций
+            self.viewport().update()
         else:
             super().wheelEvent(event)

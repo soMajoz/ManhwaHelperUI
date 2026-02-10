@@ -408,14 +408,27 @@ class StyleDetector:
 
     def _detect_gradient(self, roi, text_mask):
         """Детекция градиента"""
+        # #region agent log
+        import json
+        import time
+        def _slog(loc, msg, d, hid):
+            try:
+                with open(r"c:\Users\1\PycharmProjects\ManhwaHelperUI\.cursor\debug.log", "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"location": loc, "message": msg, "data": d, "hypothesisId": hid, "timestamp": time.time() * 1000, "sessionId": "debug-session"}, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+        # #endregion
+
         coords = np.column_stack(np.where(text_mask > 0))
         if len(coords) < 80:
+            _slog("StyleDetector._detect_gradient:coords", "too few coords", {"n": len(coords)}, "E")
             return None
 
         colors = roi[text_mask > 0]
         colors_lab = cv2.cvtColor(colors.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3)
-
-        if np.std(colors_lab[:, 0]) < 10:
+        lab_std = float(np.std(colors_lab[:, 0]))
+        if lab_std < 10:
+            _slog("StyleDetector._detect_gradient:lab_std", "L-channel std too low", {"lab_std": round(lab_std, 2)}, "E")
             return None
 
         coords_centered = coords - coords.mean(axis=0)
@@ -432,12 +445,14 @@ class StyleDetector:
         end_mask = projections >= p90
 
         if np.sum(start_mask) < 8 or np.sum(end_mask) < 8:
+            _slog("StyleDetector._detect_gradient:percentile", "start/end mask too small", {"n_start": int(np.sum(start_mask)), "n_end": int(np.sum(end_mask))}, "E")
             return None
 
         color_start = np.median(colors[start_mask], axis=0)
         color_end = np.median(colors[end_mask], axis=0)
-
-        if np.linalg.norm(color_start - color_end) < self.GRADIENT_THRESHOLD:
+        color_diff = float(np.linalg.norm(color_start - color_end))
+        if color_diff < self.GRADIENT_THRESHOLD:
+            _slog("StyleDetector._detect_gradient:color_diff", "color diff below threshold", {"color_diff": round(color_diff, 2), "threshold": self.GRADIENT_THRESHOLD}, "A")
             return None
 
         angle = np.degrees(np.arctan2(main_direction[0], main_direction[1]))

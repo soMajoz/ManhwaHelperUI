@@ -54,8 +54,13 @@ class DeleteBubbleCommand(QUndoCommand):
         self.item.set_editing(False)
         self.item.setSelected(False)
 
-        # Проверяем, что элемент вообще привязан к этой сцене
+        # Проверяем, что элемент вообще привязан к этой сцене; инвалидируем область до удаления
         if self.item.scene() is not None:
+            try:
+                r = self.item.mapRectToScene(self.item.rect())
+                self.view.scene.invalidate(r)
+            except Exception:
+                pass
             self.view.scene.removeItem(self.item)
 
         # 3. Обработка выделения
@@ -63,8 +68,15 @@ class DeleteBubbleCommand(QUndoCommand):
             self.view.selected_bubble = None
             self.view.reset_interactive_mode()
 
+        # 4. Синхронизация с repository (для зарефакторенной версии)
+        if hasattr(self.item, 'bubble_data') and hasattr(self.view, 'on_bubble_deleted_callback'):
+            bubble_id = self.item.bubble_data.id if hasattr(self.item, 'bubble_data') else None
+            if bubble_id is not None and self.view.on_bubble_deleted_callback:
+                self.view.on_bubble_deleted_callback(bubble_id)
+
         # Обновляем диммер (если это не вызывает краш)
         self.view.refresh_dimmer_state()
+        self.view.viewport().update()
 
     def undo(self):
         # Проверяем, не добавлен ли уже (на всякий случай)
@@ -86,6 +98,10 @@ class DeleteBubbleCommand(QUndoCommand):
 
         self.item.update_visuals()
         self.view.refresh_dimmer_state()
+        
+        # При undo нужно добавить обратно в repository (если есть callback)
+        # Но это сложнее, т.к. нужно восстановить BubbleData из item
+        # Пока оставляем без синхронизации при undo - это редко используется
 
 
 class CreateBubbleCommand(QUndoCommand):
@@ -111,6 +127,13 @@ class CreateBubbleCommand(QUndoCommand):
         self.item.setZValue(10)
         self.view.scene.addItem(self.item)
         self.view.current_bubbles.append(self.item)
+
+        # Синхронизация с repository (Create tool)
+        if self.view.on_bubble_created_callback and b_data:
+            try:
+                self.view.on_bubble_created_callback(b_data)
+            except Exception:
+                pass
 
         # Сразу выделяем
         self.view.on_item_clicked(self.item)

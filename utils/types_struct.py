@@ -19,6 +19,7 @@ class BubbleData:
     y: int  # Y координата (пиксели)
     w: int  # Ширина (пиксели)
     h: int  # Высота (пиксели)
+    detected_shape: Optional[str] = None  # Auto-detected shape (rectangle, oval)
 
     # === УВЕРЕННОСТЬ ДЕТЕКЦИИ ===
     confidence: float = 1.0  # 0.0-1.0 (от YOLO)
@@ -58,6 +59,25 @@ class BubbleData:
     gradient_scale: float = 100.0  # Масштаб (процент)
     gradient_type: str = "linear"  # Тип: linear, radial, angle, reflected, diamond
 
+    # === РЕЗУЛЬТАТЫ ФОРМОВКИ ===
+    computed_font_size: Optional[float] = None  # Вычисленный размер шрифта (после автоподбора)
+    form_shape: str = ""  # Использованная форма (oval, rectangle, etc)
+    form_lines_count: int = 0  # Количество строк после layout
+    form_success: bool = False  # Успешно ли вписался текст
+    
+    # === AUTO-CENTERING (Collision-based) ===
+    # Координаты, вычисленные инструментом центрирования (override manual)
+    # Словарь {'y': int, 'h': int} или None
+    auto_centered_coords: Optional[Dict[str, int]] = None
+    
+    # === TRANSIENT LAYOUT DATA (not serialized) ===
+    # Cached placed_lines from run_form_for_bubbles for reuse by calculate_auto_centering
+    _placed_lines: Optional[List[Any]] = field(default=None, repr=False)
+    # Cached font metrics (ascender/descender in px) from shaping
+    _layout_asc_px: float = 0.0
+    _layout_desc_px: float = 0.0
+    _layout_metric_asc_px: float = 0.0
+
     # === МЕТАИНФОРМАЦИЯ ===
     notes: str = ""  # Пользовательские заметки
     processed: bool = False  # Был ли обработан
@@ -76,6 +96,7 @@ class BubbleData:
             'class_id': self.class_id,
             'class_name': self.class_name,
             'x': self.x, 'y': self.y, 'w': self.w, 'h': self.h,
+            'detected_shape': self.detected_shape,
             'confidence': self.confidence,
             'text_content': self.text_content,
             'text_validated': self.text_validated,
@@ -104,6 +125,13 @@ class BubbleData:
             'gradient_align': self.gradient_align,
             'gradient_scale': self.gradient_scale,
             'gradient_type': self.gradient_type,
+
+            # Формовка
+            'computed_font_size': self.computed_font_size,
+            'form_shape': self.form_shape,
+            'form_lines_count': self.form_lines_count,
+            'form_success': self.form_success,
+            'auto_centered_coords': self.auto_centered_coords,
 
             'notes': self.notes,
             'processed': self.processed,
