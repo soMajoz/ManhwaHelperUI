@@ -366,11 +366,14 @@ class JSXScriptGenerator:
         // === Auto Leading Centering ===
         doc.activeLayer = textLayer;
         (function() {{
-            function _measureRasterBoundsPx(layer) {{
+            function _measureRasterBoundsPx(layer, maximumRadiusPx) {{
                 var dup = null;
                 try {{
                     dup = layer.duplicate();
                     dup.rasterize(RasterizeType.ENTIRELAYER);
+                    if (maximumRadiusPx && maximumRadiusPx > 0) {{
+                        dup.applyMaximum(maximumRadiusPx);
+                    }}
                     var b = dup.bounds;
                     return {{
                         top: b[1].as('px'),
@@ -398,10 +401,11 @@ class JSXScriptGenerator:
                 var bubbleHeightPx = bubbleHeightPt / coordRatio;
                 var bubbleMidPx = bubbleTopPx + (bubbleHeightPx / 2.0);
                 var desiredPadPx = 2.0;
+                var opticalRadiusPx = 1;
 
                 // Pass 1: center the actually rendered raster inside the bubble
                 // while still using the original paragraph frame.
-                var raster1 = _measureRasterBoundsPx(textLayer);
+                var raster1 = _measureRasterBoundsPx(textLayer, 0);
                 var raster1HeightPx = Math.max(1.0, raster1.bottom - raster1.top);
                 var raster1MidPx = (raster1.top + raster1.bottom) / 2.0;
                 var currentFrameTopPx = textItem.position[1].as('px');
@@ -413,7 +417,7 @@ class JSXScriptGenerator:
                 // behaviour than inferring height from bounding metrics.
                 var prevRasterHeightPx = raster1HeightPx;
                 for (var pass = 0; pass < 5; pass++) {{
-                    var raster = _measureRasterBoundsPx(textLayer);
+                    var raster = _measureRasterBoundsPx(textLayer, 0);
                     var rasterHeightPx = Math.max(1.0, raster.bottom - raster.top);
                     var frameTopPx = textItem.position[1].as('px');
                     var frameHeightPx = textItem.height.as('px');
@@ -434,7 +438,7 @@ class JSXScriptGenerator:
                     }}
                     _applyFrame(newTopPx, newHeightPx);
 
-                    var rasterAfter = _measureRasterBoundsPx(textLayer);
+                    var rasterAfter = _measureRasterBoundsPx(textLayer, 0);
                     var rasterAfterHeightPx = Math.max(1.0, rasterAfter.bottom - rasterAfter.top);
                     if (rasterAfterHeightPx + 1.0 < prevRasterHeightPx) {{
                         // We clipped or reflowed the text. Back off a little and stop.
@@ -448,7 +452,7 @@ class JSXScriptGenerator:
                 // paragraph text often reports a slightly negative/overshooting
                 // top gap, so enforcing a symmetric (top+bottom) minimum height
                 // leaves visible air at the bottom on multi-line bubbles.
-                var finalRaster = _measureRasterBoundsPx(textLayer);
+                var finalRaster = _measureRasterBoundsPx(textLayer, 0);
                 var finalFrameTopPx = textItem.position[1].as('px');
                 var finalFrameHeightPx = textItem.height.as('px');
                 var finalBottomGapPx = (finalFrameTopPx + finalFrameHeightPx) - finalRaster.bottom;
@@ -464,6 +468,31 @@ class JSXScriptGenerator:
                     var capRasterHeightPx = Math.max(1.0, capRaster.bottom - capRaster.top);
                     if (capRasterHeightPx + 0.5 < safeRasterHeightPx) {{
                         _applyFrame(finalFrameTopPx, finalFrameHeightPx);
+                    }}
+                }}
+
+                // Optical bottom pass: Photoshop lets the paragraph frame intrude
+                // slightly into very thin descender tails. Measuring the full
+                // raster bottom keeps visible air under lines like "...пострадала."
+                // so we shrink one extra step against a lightly contracted
+                // ("optical") raster bound.
+                var opticalRaster = _measureRasterBoundsPx(textLayer, opticalRadiusPx);
+                var opticalFrameTopPx = textItem.position[1].as('px');
+                var opticalFrameHeightPx = textItem.height.as('px');
+                var opticalBottomGapPx = (opticalFrameTopPx + opticalFrameHeightPx) - opticalRaster.bottom;
+                if (opticalBottomGapPx > desiredPadPx + 0.25) {{
+                    var rawRasterBeforeOptical = _measureRasterBoundsPx(textLayer, 0);
+                    var safeRawHeightPx = Math.max(1.0, rawRasterBeforeOptical.bottom - rawRasterBeforeOptical.top);
+                    var opticalHeightPx = opticalFrameHeightPx - (opticalBottomGapPx - desiredPadPx);
+                    if (lineCount <= 1) {{
+                        opticalHeightPx = Math.max(opticalHeightPx, fontPx * 0.72);
+                    }}
+                    _applyFrame(opticalFrameTopPx, opticalHeightPx);
+
+                    var rawRasterAfterOptical = _measureRasterBoundsPx(textLayer, 0);
+                    var rawAfterHeightPx = Math.max(1.0, rawRasterAfterOptical.bottom - rawRasterAfterOptical.top);
+                    if (rawAfterHeightPx + 0.5 < safeRawHeightPx) {{
+                        _applyFrame(opticalFrameTopPx, opticalFrameHeightPx);
                     }}
                 }}
             }} catch(e) {{
