@@ -5,7 +5,10 @@ JSX Script Generator для Photoshop
 Принцип: Single Responsibility + Builder Pattern
 """
 
+import math
+import os
 from typing import Optional, Dict, Any, List, TYPE_CHECKING
+
 from utils.types_struct import BubbleData
 from utils.text_presets import TextStyle, StrokeSettings, GlowSettings, GradientSettings
 from utils.color_converter import ColorConverter
@@ -56,99 +59,157 @@ class JSXScriptGenerator:
     ) -> str:
         """
         Генерирует полный JSX скрипт для создания текстового слоя.
-        Конвертация координат и размера шрифта выполняется в JSX по doc.resolution,
-        чтобы не зависеть от значения get_document_resolution() в Python (избегаем неверного DPI).
-        
-        Args:
-            bubble: Данные bubble с текстом и стилями
-            style: Опциональный стиль (для пресетов)
-            document_dpi: Не используется для расчёта (конвертация в JSX)
-            
-        Returns:
-            Готовый JSX скрипт
+        Конвертация координат и размера шрифта выполняется в JSX по doc.resolution.
         """
-        # Валидация координат (защита от краша при NaN/None/отрицательных)
-        def _safe_int(v, default=0, lo=0, hi=300000):
+        # Валидация координат (FLOAT для точности + Clamping)
+        def _safe_float_clamp(v, default=0.0, lo=0.0, hi=300000.0):
             try:
-                n = int(float(v))
-                return max(lo, min(hi, n)) if hi else max(lo, n)
+                val = float(v)
+                if not math.isfinite(val):
+                    return default
+                return max(lo, min(hi, val))
             except (TypeError, ValueError):
                 return default
-        x = _safe_int(getattr(bubble, 'x', 0), 0, 0, 300000)
-        y = _safe_int(getattr(bubble, 'y', 0), 0, 0, 300000)
-        w = _safe_int(getattr(bubble, 'w', 100), 100, 20, 10000)
-        h = _safe_int(getattr(bubble, 'h', 100), 100, 20, 10000)
-        h = _safe_int(getattr(bubble, 'h', 100), 100, 20, 10000)
-        
-        # Priority: Auto-Centered Coords > Manual/Detected
-        auto_coords = getattr(bubble, 'auto_centered_coords', None)
-        if auto_coords:
-            if 'y' in auto_coords:
-                y = _safe_int(auto_coords['y'], y)
-                print(f"[JSXGenerator] Using AUTO-CENTERED Y: {y}")
-            if 'h' in auto_coords:
-                h = _safe_int(auto_coords['h'], h)
-                print(f"[JSXGenerator] Using AUTO-CENTERED H: {h}")
-            if 'x' in auto_coords:
-                 x = _safe_int(auto_coords['x'], x)
-            if 'w' in auto_coords:
-                 w = _safe_int(auto_coords['w'], w)
-        
-        # Priority: Computed Font > Style > Default
-        computed_sz = getattr(bubble, 'computed_font_size', None)
-        if computed_sz and float(computed_sz) > 0:
-            font_sz = float(computed_sz)
-            print(f"[JSXGenerator] Using computed font size: {font_sz}")
-        else:
-            font_sz = float(getattr(style, 'font_size', 30.0)) if style else 30.0
-        font_sz = max(1, min(500, font_sz))
-        # Минимальный conv только для стратегий (ratio в JSX будет coordRatio)
-        conv = {'ratio': 72.0 / 350.0}  # fallback только для вставки числа в стратегии, не для координат
 
-        # Собираем блоки скрипта: конвертация в JSX по doc.resolution
-        blocks = [
+        orig_x = _safe_float_clamp(getattr(bubble, 'x', 0.0), 0.0, 0.0, 300000.0)
+        orig_y = _safe_float_clamp(getattr(bubble, 'y', 0.0), 0.0, 0.0, 300000.0)
+        orig_w = _safe_float_clamp(getattr(bubble, 'w', 100.0), 100.0, 10.0, 10000.0)
+        orig_h = _safe_float_clamp(getattr(bubble, 'h', 100.0), 100.0, 10.0, 10000.0)
+        x = orig_x
+        y = orig_y
+        w = orig_w
+        h = orig_h
+        
+        # Priority: Auto-Centered Coords > Manual/Detected (Preserve Float)
+        auto_coords = getattr(bubble, 'auto_centered_coords', None)
+        print(f"[JSX_GEN] Bubble {bubble.id} auto_coords: {auto_coords}")
+        fixed_baseline_px = None
+        
+        # Priority: Computed Font > Style (Preserve Float)
+        computed_sz = getattr(bubble, 'computed_font_size', None)
+        font_sz = _safe_float_clamp(computed_sz, 30.0, 1.0, 500.0) if computed_sz else 30.0
+        if not computed_sz and style:
+            font_sz = _safe_float_clamp(getattr(style, 'font_size', 30.0), 30.0, 1.0, 500.0)
+        
+        # Минимальный conv только для стратегий (legacy compatibility)
+        ratio = 72.0 / document_dpi
+        conv = {'ratio': ratio}
+        should_force_leading = bool(
+            style and getattr(style, "leading", "auto") not in (None, "auto")
+        )
+        use_photoshop_auto_center = bool(auto_coords and not should_force_leading)
+        if auto_coords:
+            if 'x' in auto_coords:
+                x = _safe_float_clamp(auto_coords['x'], x)
+            if 'w' in auto_coords:
+                w = _safe_float_clamp(auto_coords['w'], w)
+            if not use_photoshop_auto_center:
+                if 'y' in auto_coords:
+                    y = _safe_float_clamp(auto_coords['y'], y)
+                if 'h' in auto_coords:
+                    h = _safe_float_clamp(auto_coords['h'], h)
+                fixed_baseline_px = auto_coords.get('fixed_baseline_px')
+
+        # Собираем блоки скрипта
+        base_blocks = [
             self._generate_header(),
-            self._generate_variables_in_jsx(bubble, x, y, w, h, font_sz),
+            self._generate_variables_in_jsx(
+                bubble, x, y, w, h, font_sz, include_computed_leading=should_force_leading
+            ),
             self._generate_text_layer_base(bubble, style, conv, use_pt_vars=True),
         ]
+        computed_leading = getattr(bubble, "computed_leading", None)
+        if should_force_leading and computed_leading is not None and computed_leading > 0:
+            base_blocks.append(self._generate_computed_leading_block(computed_leading))
+        # Apply Fixed First Baseline immediately after layer creation
+        if fixed_baseline_px is not None:
+            base_blocks.append(self._generate_fixed_baseline_block(fixed_baseline_px))
+        blocks = base_blocks
 
-        # Применяем стратегии: при наличии style (merged preset) всегда отправляем все эффекты с enabled true/false
+        # === EFFECTS APPLICATION (MERGED) ===
+        # We accumulate all effects into a single layerEffects descriptor
+        
+        # 1. Initialize layerEffects container
+        effects_header = """
+        // === APPLY EFFECTS ===
+        doc.activeLayer = textLayer;
+        var layerEffects = new ActionDescriptor();
+        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
+        var effectsEnabled = false;
+        """.strip()
+        
+        blocks.append(effects_header)
+
+        # 2. Typography (Properties) - Applied directly to textItem, not layerEffects
         if style:
-            # Типографика
             for strategy in self._strategies:
                 if isinstance(strategy, TypographyBlockStrategy) and strategy.is_applicable(style):
                     jsx_block = strategy.generate(style, None)
                     if jsx_block:
                         blocks.append(jsx_block)
                     break
-            # Stroke / Glow / Gradient — всегда из style (default задаёт все параметры, в т.ч. off)
-            if hasattr(style, 'stroke') and style.stroke is not None:
-                blk = self._generate_stroke_from_style(style.stroke, conv['ratio'])
-                if blk:
-                    blocks.append(blk)
-            if hasattr(style, 'glow') and style.glow is not None:
-                blk = self._generate_glow_from_style(style.glow, conv['ratio'])
-                if blk:
-                    blocks.append(blk)
-            if hasattr(style, 'gradient') and style.gradient is not None:
-                blk = self._generate_gradient_from_style(style.gradient)
-                if blk:
-                    blocks.append(blk)
-        else:
-            # Без пресета — только включённые эффекты из bubble
-            for strategy in self._strategies:
-                if isinstance(strategy, TypographyBlockStrategy):
-                    continue
-                if isinstance(strategy, StrokeBlockStrategy):
-                    if bubble.stroke_enabled:
-                        jsx_block = strategy.generate(bubble, conv['ratio'])
-                        if jsx_block:
-                            blocks.append(jsx_block)
-                else:
-                    if strategy.is_applicable(bubble):
-                        jsx_block = strategy.generate(bubble, conv['ratio'])
-                        if jsx_block:
-                            blocks.append(jsx_block)
+        if use_photoshop_auto_center:
+            raw_text = str(getattr(bubble, "text_content", "") or "")
+            line_count = max(1, len(raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))
+            blocks.append(self._generate_auto_leading_centering_block(orig_y, orig_h, line_count, font_sz))
+        
+        # 3. Layer Effects (Stroke, Glow, Gradient) - Appended to layerEffects
+        
+        # STROKE
+        style_stroke = getattr(style, 'stroke', None)
+        style_stroke_active = style_stroke and getattr(style_stroke, 'enabled', False)
+        if style_stroke_active:
+             blk = self._generate_stroke_from_style(style_stroke)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+        elif bubble.stroke_enabled:
+             blk = self._generate_stroke_effect(bubble)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+             
+        # GLOW
+        style_glow = getattr(style, 'glow', None)
+        style_glow_active = style_glow and getattr(style_glow, 'enabled', False)
+        if style_glow_active:
+             blk = self._generate_glow_from_style(style_glow)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+        elif bubble.glow_enabled:
+             blk = self._generate_glow_effect(bubble)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+             
+        # GRADIENT
+        style_grad = getattr(style, 'gradient', None)
+        style_grad_active = style_grad and getattr(style_grad, 'enabled', False)
+        if style_grad_active:
+             blk = self._generate_gradient_from_style(style_grad)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+        elif bubble.gradient_enabled:
+             blk = self._generate_gradient_effect(bubble)
+             if blk: 
+                 blocks.append(blk)
+                 blocks.append("effectsEnabled = true;")
+        
+        # 4. Final Execution of Effects
+        effects_footer = """
+        if (effectsEnabled) {
+            var effectsMainDesc = new ActionDescriptor();
+            var effectsRef = new ActionReference();
+            effectsRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
+            effectsRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
+            effectsMainDesc.putReference(stringIDToTypeID("null"), effectsRef);
+            effectsMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
+            executeAction(stringIDToTypeID("set"), effectsMainDesc, DialogModes.NO);
+        }
+        """.strip()
+        blocks.append(effects_footer)
         
         blocks.append(self._generate_footer())
         
@@ -157,67 +218,285 @@ class JSXScriptGenerator:
         return script
     
     def _generate_header(self) -> str:
-        """Генерирует заголовок JSX: doc + resolution и коэффициенты (конвертация в JSX — корректный PPI)."""
+        """Генерирует заголовок JSX: doc + resolution и коэффициенты."""
         return """
 // Auto-generated JSX script for Photoshop
 // Generated by Manhwa Helper (Refactored Architecture)
 (function() {
+    var originalRuler = app.preferences.rulerUnits;
+    var originalType = app.preferences.typeUnits;
+    var originalBaseUnit = UnitValue.baseUnit;
+
     try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.preferences.typeUnits = TypeUnits.POINTS;
+
         var doc = app.activeDocument;
-        // Разрешение и коэффициенты считаем в JSX, чтобы размер шрифта не зависел от Python
         var res = doc.resolution;
+        
         var coordRatio = 72 / res;
-        var fontRatio = res / 72;
-        var ratio = coordRatio;
+        var ratio = coordRatio; 
+
         """.strip()
 
-    def _generate_variables_in_jsx(self, bubble: BubbleData, x: int, y: int, w: int, h: int, font_size_72: float) -> str:
-        """Переменные: пиксели и размер шрифта для 72 PPI; конвертация в pt в JSX."""
-        print(f"[JSX] Bubble {bubble.id} coords (px): x={x}, y={y}, w={w}, h={h}, font_size_72={font_size_72:.2f}")
+    def _generate_variables_in_jsx(
+        self,
+        bubble: BubbleData,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        font_px: float,
+        include_computed_leading: bool = False,
+    ) -> str:
+        """Переменные: координаты и размер шрифта в ПИКСЕЛЯХ (FLOAT)."""
+        leading = getattr(bubble, "computed_leading", None) if include_computed_leading else None
+        leading_val = f"{leading:.4f}" if leading is not None else "null"
+        
+        print(f"[JSX] Bubble {bubble.id} coords (px): x={x:.2f}, y={y:.2f}, w={w:.2f}, h={h:.2f}, font_px={font_px:.2f}, leading={leading_val}")
         return f"""
-        // Input: pixels and font size for 72 PPI; convert to points in JSX
-        var x = {x};
-        var y = {y};
-        var w = {w};
-        var h = {h};
-        var font_size_72 = {font_size_72:.2f};
-        var x_pt = x * coordRatio;
-        var y_pt = y * coordRatio;
-        var w_pt = w * coordRatio;
-        var h_pt = h * coordRatio;
-        var fontSize_pt = font_size_72 * fontRatio;
+        // Inputs in pixels (preserved as float for precision)
+        var x = {x:.4f};
+        var y = {y:.4f};
+        var w = {w:.4f};
+        var h = {h:.4f};
+        var font_px = {font_px:.4f};
+        var leading_val = {leading_val};
         """.strip()
+
+    def _generate_fixed_baseline_block(self, fixed_baseline_px: float) -> str:
+        """Applies Fixed First Baseline via ActionManager on the active text layer.
+        
+        fixed_baseline_px is in 72-DPI points (canvas space).
+        By using charIDToTypeID("#Pnt"), Photoshop will correctly map this to 
+        the internal document resolution.
+        """
+        return f"""
+        // === Fixed First Baseline ===
+        doc.activeLayer = textLayer;
+        (function() {{
+            try {{
+                var fixedBlPt = {fixed_baseline_px:.4f};
+                var idSet = stringIDToTypeID("set");
+                var ref = new ActionReference();
+                ref.putEnumerated(
+                    charIDToTypeID("TxLr"),
+                    charIDToTypeID("Ordn"),
+                    charIDToTypeID("Trgt")
+                );
+                var dsc = new ActionDescriptor();
+                dsc.putReference(charIDToTypeID("null"), ref);
+                var tld = new ActionDescriptor();
+                tld.putEnumerated(
+                    stringIDToTypeID("firstBaselineKind"),
+                    stringIDToTypeID("firstBaselineKind"),
+                    stringIDToTypeID("firstBaselineFixed")
+                );
+                tld.putUnitDouble(
+                    stringIDToTypeID("firstBaselineMinimum"),
+                    charIDToTypeID("#Pnt"),
+                    fixedBlPt
+                );
+                dsc.putObject(charIDToTypeID("T   "), charIDToTypeID("TxLr"), tld);
+                executeAction(idSet, dsc, DialogModes.NO);
+            }} catch(e) {{
+                $.writeln("[FixedBaseline] AM error: " + e.message + " (val=" + {fixed_baseline_px:.4f} + ")");
+            }}
+        }})();
+        """.strip()
+
+    def _generate_computed_leading_block(self, computed_leading_pt: float) -> str:
+        """Forces explicit leading via ActionManager.
+
+        Photoshop often ignores DOM assignments like `textItem.leading` on
+        paragraph text and silently keeps autoLeading enabled. The AM path is
+        the reliable way to lock the exported layer to our Python-computed line
+        spacing so centering math stays in sync with the actual PS layout.
+        """
+        return f"""
+        // === Computed Leading Override ===
+        doc.activeLayer = textLayer;
+        (function() {{
+            try {{
+                var idSet = stringIDToTypeID("set");
+                var desc = new ActionDescriptor();
+                var ref = new ActionReference();
+                ref.putProperty(stringIDToTypeID("property"), stringIDToTypeID("textStyle"));
+                ref.putEnumerated(
+                    stringIDToTypeID("textLayer"),
+                    stringIDToTypeID("ordinal"),
+                    stringIDToTypeID("targetEnum")
+                );
+                desc.putReference(stringIDToTypeID("null"), ref);
+
+                var styleDesc = new ActionDescriptor();
+                styleDesc.putBoolean(stringIDToTypeID("autoLeading"), false);
+                styleDesc.putUnitDouble(
+                    stringIDToTypeID("leading"),
+                    stringIDToTypeID("pointsUnit"),
+                    {computed_leading_pt:.4f}
+                );
+                desc.putObject(stringIDToTypeID("to"), stringIDToTypeID("textStyle"), styleDesc);
+                executeAction(idSet, desc, DialogModes.NO);
+            }} catch(e) {{
+                try {{
+                    textItem.autoLeading = false;
+                    textItem.leading = new UnitValue({computed_leading_pt:.4f}, 'pt');
+                }} catch(e2) {{}}
+            }}
+        }})();
+        """.strip()
+
+    def _generate_auto_leading_centering_block(
+        self,
+        bubble_y_pt: float,
+        bubble_h_pt: float,
+        line_count: int,
+        font_px: float,
+    ) -> str:
+        """Center real Photoshop ink bounds for auto-leading paragraph text.
+
+        For presets that keep Photoshop's built-in Auto Leading, Python cannot
+        reliably predict the final vertical ink position. Instead we let
+        Photoshop create the layer, read the actual boundingBox, and move the
+        paragraph frame so that the rendered text volume is centered inside the
+        original bubble rectangle.
+        """
+        return f"""
+        // === Auto Leading Centering ===
+        doc.activeLayer = textLayer;
+        (function() {{
+            function _measureRasterBoundsPx(layer) {{
+                var dup = null;
+                try {{
+                    dup = layer.duplicate();
+                    dup.rasterize(RasterizeType.ENTIRELAYER);
+                    var b = dup.bounds;
+                    return {{
+                        top: b[1].as('px'),
+                        bottom: b[3].as('px')
+                    }};
+                }} finally {{
+                    try {{
+                        if (dup) dup.remove();
+                    }} catch (e) {{}}
+                }}
+            }}
+            function _applyFrame(topPx, heightPx) {{
+                textItem.position = [
+                    new UnitValue(x, 'pt'),
+                    new UnitValue(topPx * coordRatio, 'pt')
+                ];
+                textItem.height = new UnitValue(heightPx * coordRatio, 'pt');
+            }}
+            try {{
+                var bubbleTopPt = {bubble_y_pt:.4f};
+                var bubbleHeightPt = {bubble_h_pt:.4f};
+                var lineCount = {int(line_count)};
+                var fontPx = {font_px:.4f};
+                var bubbleTopPx = bubbleTopPt / coordRatio;
+                var bubbleHeightPx = bubbleHeightPt / coordRatio;
+                var bubbleMidPx = bubbleTopPx + (bubbleHeightPx / 2.0);
+                var desiredPadPx = 2.0;
+
+                // Pass 1: center the actually rendered raster inside the bubble
+                // while still using the original paragraph frame.
+                var raster1 = _measureRasterBoundsPx(textLayer);
+                var raster1HeightPx = Math.max(1.0, raster1.bottom - raster1.top);
+                var raster1MidPx = (raster1.top + raster1.bottom) / 2.0;
+                var currentFrameTopPx = textItem.position[1].as('px');
+                var centeredFrameTopPx = currentFrameTopPx + (bubbleMidPx - raster1MidPx);
+                _applyFrame(centeredFrameTopPx, bubbleHeightPx);
+
+                // Pass 2+: iteratively reduce the *actual* visible top/bottom
+                // gaps to the target pad. This is closer to manual Alt-drag
+                // behaviour than inferring height from bounding metrics.
+                var prevRasterHeightPx = raster1HeightPx;
+                for (var pass = 0; pass < 5; pass++) {{
+                    var raster = _measureRasterBoundsPx(textLayer);
+                    var rasterHeightPx = Math.max(1.0, raster.bottom - raster.top);
+                    var frameTopPx = textItem.position[1].as('px');
+                    var frameHeightPx = textItem.height.as('px');
+                    var frameBottomPx = frameTopPx + frameHeightPx;
+                    var topGapPx = raster.top - frameTopPx;
+                    var bottomGapPx = frameBottomPx - raster.bottom;
+
+                    var shrinkTopPx = Math.max(0.0, topGapPx - desiredPadPx);
+                    var shrinkBottomPx = Math.max(0.0, bottomGapPx - desiredPadPx);
+                    if (shrinkTopPx < 0.25 && shrinkBottomPx < 0.25) {{
+                        break;
+                    }}
+
+                    var newTopPx = frameTopPx + shrinkTopPx;
+                    var newHeightPx = frameHeightPx - shrinkTopPx - shrinkBottomPx;
+                    if (lineCount <= 1) {{
+                        newHeightPx = Math.max(newHeightPx, fontPx * 0.72);
+                    }}
+                    _applyFrame(newTopPx, newHeightPx);
+
+                    var rasterAfter = _measureRasterBoundsPx(textLayer);
+                    var rasterAfterHeightPx = Math.max(1.0, rasterAfter.bottom - rasterAfter.top);
+                    if (rasterAfterHeightPx + 1.0 < prevRasterHeightPx) {{
+                        // We clipped or reflowed the text. Back off a little and stop.
+                        _applyFrame(newTopPx - 1.0, Math.min(bubbleHeightPx, newHeightPx + (prevRasterHeightPx - rasterAfterHeightPx) + 3.0));
+                        break;
+                    }}
+                    prevRasterHeightPx = rasterAfterHeightPx;
+                }}
+
+                // Final pass: cap the *bottom* visible gap directly. Photoshop's
+                // paragraph text often reports a slightly negative/overshooting
+                // top gap, so enforcing a symmetric (top+bottom) minimum height
+                // leaves visible air at the bottom on multi-line bubbles.
+                var finalRaster = _measureRasterBoundsPx(textLayer);
+                var finalFrameTopPx = textItem.position[1].as('px');
+                var finalFrameHeightPx = textItem.height.as('px');
+                var finalBottomGapPx = (finalFrameTopPx + finalFrameHeightPx) - finalRaster.bottom;
+                if (finalBottomGapPx > desiredPadPx + 0.25) {{
+                    var safeRasterHeightPx = Math.max(1.0, finalRaster.bottom - finalRaster.top);
+                    var cappedHeightPx = finalFrameHeightPx - (finalBottomGapPx - desiredPadPx);
+                    if (lineCount <= 1) {{
+                        cappedHeightPx = Math.max(cappedHeightPx, fontPx * 0.72);
+                    }}
+                    _applyFrame(finalFrameTopPx, cappedHeightPx);
+
+                    var capRaster = _measureRasterBoundsPx(textLayer);
+                    var capRasterHeightPx = Math.max(1.0, capRaster.bottom - capRaster.top);
+                    if (capRasterHeightPx + 0.5 < safeRasterHeightPx) {{
+                        _applyFrame(finalFrameTopPx, finalFrameHeightPx);
+                    }}
+                }}
+            }} catch(e) {{
+                $.writeln("[AutoLeadingCenter] error: " + e.message);
+            }}
+        }})();
+        """.strip()
+
 
     def _generate_variables(self, bubble: BubbleData, conv: Dict) -> str:
-        """Генерирует переменные (legacy: уже в points)."""
-        print(f"[JSX] Bubble {bubble.id} coords: orig=({bubble.x}, {bubble.y}, {bubble.w}, {bubble.h}), conv=({conv['x']:.2f}, {conv['y']:.2f}, {conv['w']:.2f}, {conv['h']:.2f})")
-        return f"""
-        // Coordinates (converted from pixels to points)
-        var x = {conv['x']:.2f};
-        var y = {conv['y']:.2f};
-        var w = {conv['w']:.2f};
-        var h = {conv['h']:.2f};
-        var fontSize = {conv['font_size']:.2f};
-        var ratio = {conv['ratio']:.6f};
-        """.strip()
+        """Legacy helper"""
+        return "" # Not used anymore
     
     def _generate_text_layer_base(self, bubble: BubbleData, style: Optional[TextStyle], conv: Dict, use_pt_vars: bool = False) -> str:
-        """Генерирует базовый текстовый слой. use_pt_vars=True — использовать x_pt, y_pt, w_pt, h_pt, fontSize_pt из JSX."""
+        """Генерирует базовый текстовый слой."""
         from utils.text_utils import TextUtils
 
-        pos_x, pos_y, width, height, font_var = ("x_pt", "y_pt", "w_pt", "h_pt", "fontSize_pt") if use_pt_vars else ("x", "y", "w", "h", "fontSize")
+        pos_x, pos_y, width, height, font_var = ("x", "y", "w", "h", "font_px")
+        
+        # Computed leading support
+        computed_leading = getattr(bubble, 'computed_leading', None)
+        leading_val = f"{computed_leading:.4f}" if computed_leading else "null"
 
-        # Экспорт в Photoshop без ведущей * (если идёт * и после неё текст — убираем *)
+
         raw = str(bubble.text_content or "...").strip()
         if raw.startswith("*"):
             raw = raw[1:].lstrip()
-        # Sanitize текст (для CJK используется placeholder "new_text")
         safe_text = TextUtils.sanitize_safe_text(raw or "...")
         text_escaped = (safe_text
             .replace('\\', '\\\\')
             .replace('"', '\\"')
             .replace('\r', '\\r')
-            .replace('\n', '\\n')
+            .replace('\n', '\\r')
             .replace('\t', '\\t'))
         for c in ('\x00', '\x01', '\x02', '\x03', '\x04', '\x05', '\x06', '\x07',
                   '\x0b', '\x0c', '\x0e', '\x0f', '\x10', '\x11', '\x12', '\x13',
@@ -225,9 +504,14 @@ class JSXScriptGenerator:
                   '\x1c', '\x1d', '\x1e', '\x1f'):
             text_escaped = text_escaped.replace(c, '')
 
-        # Получаем параметры из стиля (если есть) или из bubble
+        # Font handling
+        font_name = getattr(style, "font_name", None)
+        if not font_name and hasattr(style, "font_path"):
+            # Extract filename without extension as font name fallback
+            font_name = os.path.splitext(os.path.basename(style.font_path))[0]
+        
+        font_name = (font_name or "ArialMT").replace('\\', '\\\\').replace('"', "'")
         if style:
-            font_name = (style.font_name or "ArialMT").replace('\\', '\\\\').replace('"', "'")
             text_color_hex = bubble.text_color if (bubble.text_color and bubble.text_color != "#000000") else style.color_hex
             justification = style.justification
         else:
@@ -236,8 +520,7 @@ class JSXScriptGenerator:
             justification = "center"
 
         rgb = ColorConverter.hex_to_rgb(text_color_hex)
-
-        # Justification map
+        
         justification_map = {
             "left": "Justification.LEFT",
             "center": "Justification.CENTER",
@@ -265,13 +548,16 @@ class JSXScriptGenerator:
 
         // ВАЖНО: Для PARAGRAPHTEXT сначала устанавливаем kind, потом координаты
         textItem.kind = TextType.PARAGRAPHTEXT;
+        
+        // Use UnitValue with 'pt' (Points) units for absolute coordinate stability.
+        // Python passes values in 72-DPI 'Points' (Canvas Space).
+        // Photoshop interprets 'pt' as (v/72) * doc.resolution in pixels.
         textItem.position = [new UnitValue({pos_x}, 'pt'), new UnitValue({pos_y}, 'pt')];
         textItem.width = new UnitValue({width}, 'pt');
         textItem.height = new UnitValue({height}, 'pt');
 
-        // Font and size (до установки текста для корректного рендера)
-        // Use 'px' unit to match internal layout pixels regardless of document PPI
-        textItem.size = new UnitValue({font_var}, 'px');
+        // Font size in Points.
+        textItem.size = new UnitValue({font_var}, 'pt');
         textItem.font = "{font_name}";
         
         // Text content
@@ -280,8 +566,17 @@ class JSXScriptGenerator:
         // Justification
         textItem.justification = {jsx_just};
         
-        // Color
-        var textColor = new SolidColor();
+        // Leading Synchronization (Unified)
+        var compLeading = {leading_val};
+        if (compLeading !== null && compLeading > 0) {{
+            textItem.autoLeading = false;
+            // leading_val is in Points (72 DPI).
+            textItem.leading = new UnitValue(compLeading, 'pt');
+        }} else if (textItem.kind == TextType.PARAGRAPHTEXT) {{
+            textItem.autoLeading = true;
+        }}
+        
+            var textColor = new SolidColor();
         textColor.rgb.red = {rgb[0]};
         textColor.rgb.green = {rgb[1]};
         textColor.rgb.blue = {rgb[2]};
@@ -290,89 +585,73 @@ class JSXScriptGenerator:
     
     def _generate_typography(self, style: TextStyle, ratio: float) -> str:
         """Генерирует типографские настройки"""
+        # Note: TypographyBlockStrategy is used preferably. This method is here for compatibility.
         if not style:
             return ""
         
         blocks = []
-        
-        # Faux Bold/Italic
         if style.faux_bold or style.faux_italic:
             blocks.append(f"""
         textItem.fauxBold = {str(style.faux_bold).lower()};
         textItem.fauxItalic = {str(style.faux_italic).lower()};
             """.strip())
         
-        # Tracking (letter spacing)
         if style.tracking != 0:
             blocks.append(f"textItem.tracking = {style.tracking};")
         
-        # Scaling
         if style.horizontal_scale != 100 or style.vertical_scale != 100:
             blocks.append(f"""
         textItem.horizontalScale = {style.horizontal_scale};
         textItem.verticalScale = {style.vertical_scale};
             """.strip())
         
-        # Leading
         if style.leading and style.leading != "auto":
-            leading_pt = float(style.leading) * ratio
+            # ratio not calculated in Python now, this is legacy method usually not called in new logic
             blocks.append(f"""
         textItem.autoLeading = false;
-        textItem.leading = new UnitValue({leading_pt:.2f}, 'pt');
+        textItem.leading = new UnitValue({float(style.leading)} * ratio, 'pt');
             """.strip())
-        
-        # Justification
-        justification_map = {
-            "left": "Justification.LEFT",
-            "center": "Justification.CENTER",
-            "right": "Justification.RIGHT"
-        }
-        just = justification_map.get(style.justification, "Justification.CENTER")
-        blocks.append(f"textItem.justification = {just};")
         
         return "\n".join(blocks)
     
-    def _generate_stroke_effect(self, bubble: BubbleData, ratio: float) -> str:
-        """Генерирует эффект обводки"""
+    def _generate_stroke_effect(self, bubble: BubbleData) -> str:
+        """Генерирует эффект обводки (DETECTED)"""
         rgb = ColorConverter.hex_to_rgb(bubble.stroke_color)
-        stroke_width_pt = bubble.stroke_width * ratio
         
         return f"""
-        // Stroke effect
-        var strokeColor = new SolidColor();
-        strokeColor.rgb.red = {rgb[0]};
-        strokeColor.rgb.green = {rgb[1]};
-        strokeColor.rgb.blue = {rgb[2]};
+        // Stroke effect (Detected)
+        var strokeWidthPx = {bubble.stroke_width};
         
-        // Apply stroke via ActionDescriptor
-        var desc = new ActionDescriptor();
         var strokeDesc = new ActionDescriptor();
         strokeDesc.putBoolean(stringIDToTypeID("enabled"), true);
-        strokeDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), {stroke_width_pt:.2f});
-        strokeDesc.putInteger(stringIDToTypeID("opacity"), {int(bubble.stroke_opacity)});
+        strokeDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), strokeWidthPx);
+        strokeDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {float(bubble.stroke_opacity)});
         
         var colorDesc = new ActionDescriptor();
         colorDesc.putDouble(stringIDToTypeID("red"), {rgb[0]});
         colorDesc.putDouble(stringIDToTypeID("green"), {rgb[1]});
         colorDesc.putDouble(stringIDToTypeID("blue"), {rgb[2]});
         strokeDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), colorDesc);
+        strokeDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+        strokeDesc.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
         
-        desc.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), strokeDesc);
-        executeAction(stringIDToTypeID("set"), desc, DialogModes.NO);
+        layerEffects.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), strokeDesc);
         """.strip()
     
-    def _generate_glow_effect(self, bubble: BubbleData, ratio: float) -> str:
-        """Генерирует эффект свечения"""
+    def _generate_glow_effect(self, bubble: BubbleData) -> str:
+        """Генерирует эффект свечения (DETECTED)"""
         rgb = ColorConverter.hex_to_rgb(bubble.glow_color)
-        glow_size_pt = bubble.glow_size * ratio
         
         return f"""
-        // Glow effect
+        // Glow effect (Detected)
+        var glowSizePx = {bubble.glow_size};
+        
         var glowDesc = new ActionDescriptor();
         glowDesc.putBoolean(stringIDToTypeID("enabled"), true);
-        glowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pixelsUnit"), {glow_size_pt:.2f});
-        glowDesc.putInteger(stringIDToTypeID("opacity"), {int(bubble.glow_opacity)});
-        glowDesc.putInteger(stringIDToTypeID("chokeMatte"), {int(bubble.glow_spread)});
+        glowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pixelsUnit"), glowSizePx);
+        glowDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {float(bubble.glow_opacity)});
+        glowDesc.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {float(bubble.glow_spread)});
+        glowDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
         
         var glowColor = new ActionDescriptor();
         glowColor.putDouble(stringIDToTypeID("red"), {rgb[0]});
@@ -380,130 +659,142 @@ class JSXScriptGenerator:
         glowColor.putDouble(stringIDToTypeID("blue"), {rgb[2]});
         glowDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), glowColor);
         
-        var effectsDesc = new ActionDescriptor();
-        effectsDesc.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), glowDesc);
-        executeAction(stringIDToTypeID("set"), effectsDesc, DialogModes.NO);
+        layerEffects.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), glowDesc);
         """.strip()
     
     def _generate_gradient_effect(self, bubble: BubbleData) -> str:
-        """Генерирует градиент overlay"""
+        """Генерирует градиент overlay (DETECTED)"""
         rgb1 = ColorConverter.hex_to_rgb(bubble.gradient_color1)
         rgb2 = ColorConverter.hex_to_rgb(bubble.gradient_color2)
+        angle = float(bubble.gradient_angle) # Raw angle, correct for PS usually
         
         return f"""
-        // Gradient overlay effect
+        // Gradient overlay effect (Detected)
+        
         var gradDesc = new ActionDescriptor();
         gradDesc.putBoolean(stringIDToTypeID("enabled"), true);
-        gradDesc.putInteger(stringIDToTypeID("opacity"), {int(bubble.gradient_opacity)});
-        gradDesc.putUnitDouble(stringIDToTypeID("angle"), stringIDToTypeID("angleUnit"), {bubble.gradient_angle:.2f});
+        gradDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {float(bubble.gradient_opacity)});
+        gradDesc.putUnitDouble(stringIDToTypeID("angle"), stringIDToTypeID("angleUnit"), {angle:.2f});
+        gradDesc.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.000000);
+        gradDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
         
-        // Gradient colors
-        var color1 = new ActionDescriptor();
-        color1.putDouble(stringIDToTypeID("red"), {rgb1[0]});
-        color1.putDouble(stringIDToTypeID("green"), {rgb1[1]});
-        color1.putDouble(stringIDToTypeID("blue"), {rgb1[2]});
+        var gDef = new ActionDescriptor();
+        gDef.putString(stringIDToTypeID("name"), "AI_Detector_Gradient");
+        gDef.putEnumerated(stringIDToTypeID("gradientForm"), stringIDToTypeID("gradientForm"), stringIDToTypeID("customStops"));
+        gDef.putDouble(stringIDToTypeID("interfaceIconFrameDimmed"), 4096.0);
         
-        var color2 = new ActionDescriptor();
-        color2.putDouble(stringIDToTypeID("red"), {rgb2[0]});
-        color2.putDouble(stringIDToTypeID("green"), {rgb2[1]});
-        color2.putDouble(stringIDToTypeID("blue"), {rgb2[2]});
+        var clrs = new ActionList();
+        var c1 = new ActionDescriptor();
+        var col1 = new ActionDescriptor();
+        col1.putDouble(stringIDToTypeID("red"), {rgb1[0]});
+        col1.putDouble(stringIDToTypeID("green"), {rgb1[1]});
+        col1.putDouble(stringIDToTypeID("blue"), {rgb1[2]});
+        c1.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col1);
+        c1.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+        c1.putInteger(stringIDToTypeID("location"), 0);
+        c1.putInteger(stringIDToTypeID("midpoint"), 50);
+        clrs.putObject(stringIDToTypeID("colorStop"), c1);
         
-        // Apply gradient
-        var gradEffects = new ActionDescriptor();
-        gradEffects.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gradDesc);
-        executeAction(stringIDToTypeID("set"), gradEffects, DialogModes.NO);
+        var c2 = new ActionDescriptor();
+        var col2 = new ActionDescriptor();
+        col2.putDouble(stringIDToTypeID("red"), {rgb2[0]});
+        col2.putDouble(stringIDToTypeID("green"), {rgb2[1]});
+        col2.putDouble(stringIDToTypeID("blue"), {rgb2[2]});
+        c2.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), col2);
+        c2.putEnumerated(stringIDToTypeID("type"), stringIDToTypeID("colorStopType"), stringIDToTypeID("userStop"));
+        c2.putInteger(stringIDToTypeID("location"), 4096);
+        c2.putInteger(stringIDToTypeID("midpoint"), 50);
+        clrs.putObject(stringIDToTypeID("colorStop"), c2);
+        gDef.putList(stringIDToTypeID("colors"), clrs);
+        
+        var trn = new ActionList();
+        var t1 = new ActionDescriptor();
+        t1.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+        t1.putInteger(stringIDToTypeID("location"), 0);
+        t1.putInteger(stringIDToTypeID("midpoint"), 50);
+        trn.putObject(stringIDToTypeID("transparencyStop"), t1);
+        var t2 = new ActionDescriptor();
+        t2.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+        t2.putInteger(stringIDToTypeID("location"), 4096);
+        t2.putInteger(stringIDToTypeID("midpoint"), 50);
+        trn.putObject(stringIDToTypeID("transparencyStop"), t2);
+        gDef.putList(stringIDToTypeID("transparency"), trn);
+        
+        gradDesc.putObject(stringIDToTypeID("gradient"), stringIDToTypeID("gradientClassEvent"), gDef);
+        
+        layerEffects.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gradDesc);
         """.strip()
     
-    def _generate_stroke_from_style(self, stroke: StrokeSettings, dpi_ratio: float) -> str:
-        """Генерирует stroke эффект из пресета (всегда отправляем в PS, enabled true/false)."""
+    def _generate_stroke_from_style(self, stroke: StrokeSettings) -> str:
+        """Генерирует stroke эффект из пресета (USER Override)."""
         rgb = ColorConverter.hex_to_rgb(stroke.color_hex or "FFFFFF")
-        stroke_width_pt = (stroke.size or 3) * dpi_ratio
+        size_raw = stroke.size or 3
         opacity = int(stroke.opacity or 100)
         enabled = getattr(stroke, 'enabled', False)
+        
         return f"""
-        // === STROKE EFFECT (from preset, enabled={str(enabled).lower()}) ===
-        doc.activeLayer = textLayer;
-        var strokeMainDesc = new ActionDescriptor();
-        var strokeRef = new ActionReference();
-        strokeRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        strokeRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        strokeMainDesc.putReference(stringIDToTypeID("null"), strokeRef);
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
+        // === STROKE EFFECT (Preset, enabled={str(enabled).lower()}) ===
+        var strokeWidthPx = {size_raw};
+        
         var frameFXDesc = new ActionDescriptor();
         frameFXDesc.putBoolean(stringIDToTypeID("enabled"), {str(enabled).lower()});
-        frameFXDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), {stroke_width_pt:.2f});
-        frameFXDesc.putInteger(stringIDToTypeID("opacity"), {opacity});
+        frameFXDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), strokeWidthPx);
+        frameFXDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {float(opacity)});
         frameFXDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+        frameFXDesc.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+        
         var strokeColorDesc = new ActionDescriptor();
         strokeColorDesc.putDouble(stringIDToTypeID("red"), {rgb[0]});
         strokeColorDesc.putDouble(stringIDToTypeID("green"), {rgb[1]});
         strokeColorDesc.putDouble(stringIDToTypeID("blue"), {rgb[2]});
         frameFXDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), strokeColorDesc);
         layerEffects.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), frameFXDesc);
-        strokeMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
-        executeAction(stringIDToTypeID("set"), strokeMainDesc, DialogModes.NO);
         """.strip()
 
-    def _generate_glow_from_style(self, glow: GlowSettings, dpi_ratio: float) -> str:
-        """Генерирует glow эффект из пресета (всегда отправляем в PS, enabled true/false)."""
+    def _generate_glow_from_style(self, glow: GlowSettings) -> str:
+        """Генерирует glow эффект из пресета (USER Override)."""
         rgb = ColorConverter.hex_to_rgb(glow.color_hex or "000000")
-        glow_size_px = float(getattr(glow, 'size', 10) or 10)
+        size_raw = float(getattr(glow, 'size', 10) or 10)
         enabled = getattr(glow, 'enabled', False)
+        
         return f"""
-        // === GLOW EFFECT (from preset, enabled={str(enabled).lower()}) ===
-        doc.activeLayer = textLayer;
-        var glowMainDesc = new ActionDescriptor();
-        var glowRef = new ActionReference();
-        glowRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        glowRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        glowMainDesc.putReference(stringIDToTypeID("null"), glowRef);
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
+        // === GLOW EFFECT (Preset, enabled={str(enabled).lower()}) ===
         var outerGlowDesc = new ActionDescriptor();
         outerGlowDesc.putBoolean(stringIDToTypeID("enabled"), {str(enabled).lower()});
         outerGlowDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
         outerGlowDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {float(getattr(glow, 'opacity', 100)):.2f});
-        var glow_size_pt = {glow_size_px:.2f} * ratio;
-        outerGlowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), glow_size_pt);
-        outerGlowDesc.putInteger(stringIDToTypeID("chokeMatte"), {int(getattr(glow, 'spread', 0))});
+        
+        var glowSizePx = {size_raw:.2f};
+        outerGlowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pixelsUnit"), glowSizePx);
+        outerGlowDesc.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {float(getattr(glow, 'spread', 0))});
         var glowColor = new ActionDescriptor();
         glowColor.putDouble(stringIDToTypeID("red"), {rgb[0]});
         glowColor.putDouble(stringIDToTypeID("green"), {rgb[1]});
         glowColor.putDouble(stringIDToTypeID("blue"), {rgb[2]});
         outerGlowDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), glowColor);
         layerEffects.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), outerGlowDesc);
-        glowMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
-        executeAction(stringIDToTypeID("set"), glowMainDesc, DialogModes.NO);
         """.strip()
 
     def _generate_gradient_from_style(self, gradient: GradientSettings) -> str:
-        """Генерирует gradient эффект из пресета (всегда отправляем в PS, enabled true/false)."""
+        """Генерирует gradient эффект из пресета (USER Override)."""
         c1 = getattr(gradient, 'color_hex_1', '000000') or '000000'
         c2 = getattr(gradient, 'color_hex_2', 'FFFFFF') or 'FFFFFF'
         rgb1 = ColorConverter.hex_to_rgb(c1)
         rgb2 = ColorConverter.hex_to_rgb(c2)
         enabled = getattr(gradient, 'enabled', False)
-        ang = 90.0 - float(getattr(gradient, 'angle', 90) or 90)
+        ang = 90.0 - float(getattr(gradient, 'angle', 90) or 90) # Preset angle might use the 90-logic check
         gr_opac = float(getattr(gradient, 'opacity', 100) or 100)
         gr_scale = float(getattr(gradient, 'scale', 100) or 100)
         gr_align = bool(getattr(gradient, 'align', True))
         blend_key = (getattr(gradient, 'blend_mode', None) or "normal").lower()
+        # Ensure safe blend mode string ID
         blend_mode_js = blend_key if blend_key in ("normal", "multiply", "screen", "overlay", "softlight", "hardlight") else "normal"
         grad_key = (getattr(gradient, 'type', None) or "linear").lower()
         grad_type_js = grad_key if grad_key in ("linear", "radial", "angle", "reflected", "diamond") else "linear"
         r1, g1, b1 = rgb1
         r2, g2, b2 = rgb2
         return f"""
-        // === GRADIENT EFFECT (from preset, enabled={str(enabled).lower()}) ===
-        doc.activeLayer = textLayer;
-        var gradMainDesc = new ActionDescriptor();
-        var gradRef = new ActionReference();
-        gradRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        gradRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        gradMainDesc.putReference(stringIDToTypeID("null"), gradRef);
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
+        // === GRADIENT EFFECT (Preset, enabled={str(enabled).lower()}) ===
         var gradientFillDesc = new ActionDescriptor();
         gradientFillDesc.putBoolean(stringIDToTypeID("enabled"), {str(enabled).lower()});
         gradientFillDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("{blend_mode_js}"));
@@ -555,12 +846,16 @@ class JSXScriptGenerator:
         gradMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
         executeAction(stringIDToTypeID("set"), gradMainDesc, DialogModes.NO);
         """.strip()
-    
+
     def _generate_footer(self) -> str:
         """Генерирует футер JSX скрипта"""
         return """
     } catch(e) {
         alert("Error creating text layer: " + e.message);
+    } finally {
+        app.preferences.rulerUnits = originalRuler;
+        app.preferences.typeUnits = originalType;
+        UnitValue.baseUnit = originalBaseUnit;
     }
 })();
         """.strip()
