@@ -5,10 +5,15 @@ Russian hyphenation via pyphen; max consecutive hyphens and min word length enfo
 """
 from __future__ import annotations
 
+import os
 import re
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Any
+from typing import List, Optional, Tuple, Any, Dict
+
+def _qprint(*args, **kwargs):
+    if not os.environ.get("TYPESET_QUIET"):
+        print(*args, **kwargs)
 
 try:
     import numpy as np
@@ -32,6 +37,13 @@ from .shaper import Atom, AdvancedTextShaper
 HANGING_CHARS = ".,;:!?\"'»”)]}-–—"
 
 
+SOFT_SHORT_WORDS = {
+    "и", "в", "во", "на", "но", "а", "с", "со", "к", "ко",
+    "по", "не", "да", "ну", "то", "ли", "же", "бы", "из", "от", "до",
+}
+TAIL_PUNCTUATION = (".", "...", "…", "?", "!", "?!", "!?")
+
+
 @dataclass
 class PlacedLine:
     """One line of text placed in the shape: baseline Y, start X, list of atoms, width."""
@@ -40,6 +52,34 @@ class PlacedLine:
     atoms: List[Atom] = field(default_factory=list)
     line_width_px: float = 0.0
     ends_with_hyphen: bool = False
+
+
+def _line_text_from_range(
+    atoms: List[Atom],
+    start: int,
+    end: int,
+    preprocessed_text: str,
+    ends_with_hyphen: bool = False,
+) -> str:
+    """Rebuild line text from atom ranges for candidate scoring heuristics."""
+    if start >= end or start < 0 or end > len(atoms):
+        return ""
+
+    start_char = atoms[start].start_idx
+    end_char = atoms[end - 1].end_idx
+    line_text = preprocessed_text[start_char:end_char].strip()
+    if ends_with_hyphen and line_text:
+        line_text = line_text.rstrip() + "-"
+    return line_text
+
+
+def _extract_word_tokens(text: str) -> List[str]:
+    """Return word-like tokens, preserving internal hyphens for compounds."""
+    return re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", text, flags=re.UNICODE)
+
+
+def _normalize_token(token: str) -> str:
+    return token.strip(".,!?;:()[]{}\"'«»…-—–").lower()
 
 
 def _slice_polygon_at_y(poly: Any, y: float) -> Optional[Tuple[float, float]]:
@@ -158,7 +198,6 @@ class ShapeTypesetter:
                 continue
 
             try:
-                # pyphen inserts soft hyphens; map back to original indices
                 # dictionary.iterate(word) returns (part1, part2) for each split
                 for part1, part2 in self._dic.iterate(pure):
                      split_idx = len(part1)
@@ -403,6 +442,7 @@ class ShapeTypesetter:
         start_baseline_y: float,
         justify: Optional[str] = None,
         max_char_width: float = 0.0,
+        profile: str = "oval",
     ) -> List[PlacedLine]:
         """
         Shape-first proportional text distribution for oval/circle shapes.
@@ -481,9 +521,13 @@ class ShapeTypesetter:
         # (at the current font size) is chosen.
         # This allows us to pick a "less perfect" shape if it allows a larger font size
         # (because this method is called iteratively with increasing font sizes by the caller).
+        bubble_h = maxy - miny
         shape_candidates = self._get_shape_candidates(
             atoms, n, cum_advances, space_breaks, all_breaks,
             max_possible_lines, margin, target_aspect_ratio,
+            preprocessed_text=preprocessed_text,
+            profile=profile,
+            bubble_h=bubble_h,
         )
 
         if not shape_candidates:
@@ -492,7 +536,7 @@ class ShapeTypesetter:
         # ============================================================
         # PHASE 2: Position lines inside polygon (Try candidates)
         # ============================================================
-        for score, best_n_lines, best_ranges, best_hyphen_flags in shape_candidates:
+        for tier, score, best_n_lines, best_ranges, best_hyphen_flags in shape_candidates:
             # Select centered line positions from available lines
             start_idx = (max_possible_lines - best_n_lines) // 2
             start_idx = max(0, min(start_idx, max_possible_lines - best_n_lines))
@@ -561,12 +605,44 @@ class ShapeTypesetter:
 
                 result.append(PlacedLine(
                     baseline_y=by,
-                    start_x=start_x,
+                 start_x=start_x,
                     atoms=line_atoms,
                     line_width_px=line_w,
                     ends_with_hyphen=is_hyphenated,
                 ))
             
+            # --- POST-LAYOUT GUARD: STRICT REF 134 ALIGNMENT ---
+            num_placed = len(result)
+            char_count = len(preprocessed_text)
+            
+            if profile == "oval":
+                # Strict Ref 134 mapping
+                if char_count < 15: 
+                    if num_placed > 1: continue 
+                elif char_count < 24:
+                    if num_placed > 2: continue
+                elif char_count < 45:
+                    if num_placed > 3: continue
+                elif char_count < 75:
+                    if num_placed > 4: continue
+                
+                # Minimum lines for TALL bubbles
+                try:
+                    minx, miny, maxx, maxy = self.polygon.bounds
+                    h = maxy - miny
+                    w = maxx - minx
+                    bubble_ar = w / h if h > 0 else 1.0
+                    if bubble_ar < 1.1 and char_count > 15 and num_placed < 2:
+                        continue
+                    if bubble_ar < 0.8 and char_count > 25 and num_placed < 3:
+                        continue
+                except:
+                    pass
+
+            for placed in result:
+                setattr(placed, "_shape_tier", tier)
+                setattr(placed, "_shape_score", score)
+
             return result
 
         # If no candidates fit
@@ -582,135 +658,522 @@ class ShapeTypesetter:
         max_lines: int,
         margin: float,
         target_aspect_ratio: float,
-    ) -> List[Tuple[float, int, List[Tuple[int, int]], List[bool]]]:
+        preprocessed_text: str = "",
+        profile: str = "oval",
+        bubble_h: float = 0.0,
+    ) -> List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
         """
-        Build list of valid diamond-shaped text distributions.
+        Build list of valid shaped text distributions.
         Returns candidates for varying line counts (and hyphenation settings),
-        sorted by score (lower score = better shape match).
+        sorted by tier first, then score (lower score = better match).
     
-        Returns: List of (score, n_lines, ranges, hyphen_flags)
+        Returns: List of (tier, score, n_lines, ranges, hyphen_flags)
         """
-        candidates: List[Tuple[float, int, List[Tuple[int, int]], List[bool]]] = []
+        candidates: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = []
+
+        is_single_word = len(preprocessed_text.split()) <= 1
+        is_short_sentence = len(preprocessed_text) < 45
 
         for use_hyphens in (False, True):
+            # Guard: don't hyphenate very short text or single short words
+            if use_hyphens and (len(preprocessed_text) < 15):
+                continue
+            
             breaks = all_breaks if use_hyphens else space_breaks
 
             for trial_n in range(1, max_lines + 1):
-                # Compute target proportional widths: sin pattern for diamond shape
-                target_ratios = self._diamond_ratios(trial_n)
+                # Compute target proportional widths
+                target_ratios = self._get_shape_ratios(trial_n, profile)
 
                 # DP distribution matching target proportions
                 ranges, hyphen_flags = self._distribute_to_shape(
                     atoms, n, cum_advances, breaks, trial_n, target_ratios
                 )
 
-                if not ranges or len(ranges) != trial_n:
-                    continue
+                eval_res = self._evaluate_candidate_v2(
+                    trial_n, ranges, hyphen_flags, profile, target_ratios,
+                    atoms, n, cum_advances, target_aspect_ratio,
+                    is_single_word, is_short_sentence, preprocessed_text,
+                    bubble_h, self.leading_px
+                )
 
-                # Check hyphen limit (max 3)
-                hyphen_count = sum(1 for h in hyphen_flags if h)
-                if hyphen_count > 3:
-                    continue
+                if eval_res:
+                    candidates.append(eval_res)
 
-                # Score: how well does this match the diamond shape?
-                line_widths: List[float] = []
-                has_empty = False
-                for li, (rstart, rend) in enumerate(ranges):
-                    te = rend
-                    while te > rstart and te - 1 < n and atoms[te - 1].is_space:
-                        te -= 1
-                    w = cum_advances[te] - cum_advances[rstart]
-                    if li < len(hyphen_flags) and hyphen_flags[li]:
-                        w += self.hyphen_width_px
-                    line_widths.append(w)
-                    if rstart >= rend:
-                        has_empty = True
-
-                if has_empty or not line_widths:
-                    continue
-
-                max_w = max(line_widths) if line_widths else 1.0
-                if max_w <= 0:
-                    continue
-
-                # Normalize actual widths to ratios
-                actual_ratios = [w / max_w for w in line_widths]
-
-                # Shape quality: sum of squared deviations from target ratios
-                # This ensures the internal shape is correct (diamond-like)
-                shape_score = sum(
-                    (actual - target) ** 2
-                    for actual, target in zip(actual_ratios, target_ratios)
-                ) / trial_n
-
-                # Aspect Ratio Score: does the block shape match the container?
-                text_height = trial_n * self.leading_px
-                text_ar = max_w / text_height if text_height > 0 else 1.0
-                ar_score = abs(math.log(text_ar / target_aspect_ratio)) if target_aspect_ratio > 0 else 0.0
-                
-                # Combine scores
-                total_score = shape_score * 1.0 + ar_score * 0.5
-
-                # Compactness Score: penalize max width exceeding average width
-                total_w = cum_advances[-1]
-                avg_line_w = total_w / trial_n if trial_n > 0 else 1.0
-                compactness = max_w / avg_line_w if avg_line_w > 0 else 1.0
-                total_score += (compactness - 1.0) * 0.5
-
-                # STRICT DIAMOND CHECK
-                mid = trial_n // 2
-                left_peak = mid - 1 if trial_n % 2 == 0 else mid
-                right_peak = mid
-
-                # Even N Balance: Penalize imbalance between center lines
-                if trial_n % 2 == 0 and trial_n >= 2:
-                    w_left = line_widths[left_peak]
-                    w_right = line_widths[right_peak]
-                    diff = abs(w_left - w_right)
-                    avg_center = (w_left + w_right) / 2.0
-                    if avg_center > 0:
-                        total_score += (diff / avg_center) * 2.0
-
-                # Check increasing slope (0 -> left_peak)
-                for i in range(left_peak):
-                    if line_widths[i] > line_widths[i+1]:
-                        total_score += 1000.0
-
-                # Check decreasing slope (right_peak -> end)
-                for i in range(right_peak, trial_n - 1):
-                    if line_widths[i] < line_widths[i+1]:
-                        total_score += 1000.0
-
-                # Check center is significantly widest (global max)
-                peak_width = max(line_widths[left_peak], line_widths[right_peak])
-                global_max = max(line_widths)
-                if peak_width < global_max * 0.99:
-                     total_score += 1000.0 
-
-                # Penalty per hyphen
-                total_score += hyphen_count * 0.3
-
-                if total_score < 100.0:
-                    candidates.append((total_score, trial_n, ranges, hyphen_flags))
-
-        # Sort candidates by score (best shape first)
-        candidates.sort(key=lambda x: x[0])
+        # Sort by tier ASC, then score ASC
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        
         return candidates
 
     @staticmethod
-    def _diamond_ratios(n_lines: int) -> List[float]:
+    def _get_shape_ratios(n_lines: int, profile: str = "oval") -> List[float]:
         """
-        Compute target width ratios for diamond/oval shape.
-        Center lines get ratio ~1.0, edges get smaller ratios.
-        Uses sin(π · (i+0.5) / N) for natural oval profile.
+        Compute target width ratios for shape.
+        
+        Args:
+            n_lines: number of lines.
+            profile: "oval", "box", "diamond".
         """
         ratios: List[float] = []
-        for i in range(n_lines):
-            r = math.sin(math.pi * (i + 0.5) / n_lines)
-            ratios.append(r)
+        
+        if profile in ("box", "background"):
+            # Box: all lines should be max width
+            return [1.0] * n_lines
+            
+        elif profile == "oval":
+            # Oval: fatter text profile for manga-style bubbles.
+            for i in range(n_lines):
+                pos_norm = (i + 0.5) / n_lines
+                y = (pos_norm - 0.5) * 2.0  # -1..1
+                # Weight towards circular arc and triangle (diamond)
+                circ = math.sqrt(max(0.0, 1.0 - y * y))
+                tri = 1.0 - abs(y)
+                # Mixed: 0.8 circ + 0.2 tri with a base of 0.5 for fat middle
+                width = 0.5 + 0.5 * (0.8 * circ + 0.2 * tri)
+                ratios.append(width)
+            
         # Normalize so max = 1.0
         max_r = max(ratios) if ratios else 1.0
         return [r / max_r for r in ratios]
+
+    def _evaluate_candidate(
+        self, trial_n, ranges, hyphen_flags, profile, target_ratios, 
+        atoms, n, cum_advances, target_aspect_ratio, 
+        is_single_word, is_short_sentence, preprocessed_text,
+        bubble_h=0.0, leading_px=0.0
+    ):
+        """
+        Evaluates a layout candidate and returns (tier, score, trial_n, ranges, hyphen_flags).
+        Lower score is better. Tier 1 is highest priority.
+        """
+        if not ranges:
+            return None
+
+        # 1. Basic Validity Checks
+        hyphen_count = sum(1 for h in hyphen_flags if h)
+        if hyphen_count > 3:
+            return None
+
+        # Determine line widths and check for empty lines
+        line_widths: List[float] = []
+        for i, (rstart, rend) in enumerate(ranges):
+            if rstart >= rend:
+                return None
+            # Strip trailing spaces for width calculation
+            te = rend
+            while te > rstart and atoms[te-1].is_space:
+                te -= 1
+            w = cum_advances[te] - cum_advances[rstart]
+            if hyphen_flags[i]:
+                w += self.hyphen_width_px
+            line_widths.append(w)
+        
+        max_w = max(line_widths) if line_widths else 0.0
+        if max_w <= 0:
+            return None
+
+        # 2. Strict Geometric Invariants
+        # No line should start with a dash
+        for li in range(1, len(ranges)):
+            idx = ranges[li][0]
+            while idx < n and atoms[idx].is_space:
+                idx += 1
+            if idx < n and atoms[idx].start_idx < len(preprocessed_text):
+                if preprocessed_text[atoms[idx].start_idx] in ('-', '—', '–'):
+                    return None
+
+        if profile == "oval" and trial_n > 1:
+            # Monotonicity & Center Rule
+            # mid_r = first index of the right half (== center for even, left-center for odd)
+            mid_r = trial_n // 2
+            # Relative jitter: allow up to 12% of the widest line per step
+            # This replaces the old absolute 80px which was too loose for small fonts
+            jitter = max_w * 0.12
+            # Growing phase: ALL pairs from top down to center must widen (or stay flat)
+            # BUG WAS: range(mid_l) only checked the first pair for even line counts
+            for i in range(mid_r):
+                if line_widths[i] > line_widths[i+1] + jitter:
+                    return None
+            # Shrinking phase: ALL pairs from center down to bottom must narrow (or stay flat)
+            for i in range(mid_r, trial_n - 1):
+                if line_widths[i] < line_widths[i+1] - jitter:
+                    return None
+            # Center lines must be clearly dominant (>= 72% of max)
+            center_l = (trial_n - 1) // 2
+            center_r = trial_n // 2
+            if line_widths[center_l] < max_w * 0.72 or line_widths[center_r] < max_w * 0.72:
+                return None
+
+        # 3. Scoring
+        score = 0.0
+        
+        # Hyphenation is expensive
+        score += hyphen_count * 3000.0
+        
+        # Aspect Ratio Match
+        text_h = trial_n * (leading_px or self.leading_px)
+        text_ar = max_w / text_h if text_h > 0 else 1.0
+        # Target a slightly "tall" block (AR=0.8-1.0) which is standard for manga
+        ideal_ar = 0.9
+        ar_diff = abs(math.log(text_ar / ideal_ar))
+        score += ar_diff * 4000.0
+        
+        # Vertical Fill Match (Target ~0.50 for manga)
+        if bubble_h > 0:
+            fill_v = text_h / bubble_h
+            if fill_v < 0.40:
+                score += (0.40 - fill_v) * 2000.0
+            elif fill_v > 0.90:
+                score += (fill_v - 0.90) * 8000.0
+
+        # Symmetry
+        sym_penalty = 0.0
+        for i in range(trial_n // 2):
+            opp = trial_n - 1 - i
+            diff = abs(line_widths[i] - line_widths[opp]) / max_w
+            sym_penalty += diff
+        score += sym_penalty * 300.0
+
+        # Shape Ratios (for oval) - INCREASED WEIGHT
+        if profile == "oval" and target_ratios:
+            actual_ratios = [w / max_w for w in line_widths]
+            shape_err = sum((a - t)**2 for a, t in zip(actual_ratios, target_ratios)) / trial_n
+            score += shape_err * 6000.0
+
+        # Line count penalty - Guided by Ref 134 "Sweet Spots"
+        ideal_n = 3
+        c = len(preprocessed_text)
+        if c < 14: ideal_n = 1
+        elif c < 23: ideal_n = 2
+        elif c < 42: ideal_n = 3
+        elif c < 68: ideal_n = 4
+        elif c < 100: ideal_n = 5
+        else: ideal_n = 6
+        
+        # Lower hyphen penalty to allow natural splitting (matching Ref 134)
+        score += hyphen_count * 1500.0
+        
+        # Heavy complexity mismatch penalty (Matches Ref 134 layout logic)
+        score += abs(trial_n - ideal_n) * 6000.0 
+        
+        # Additional flavor bonuses for Ref 134 standard distributions
+        if trial_n == 1: score -= 2000.0
+        if trial_n == 3: score -= 3000.0
+        if trial_n == 4: score -= 1000.0
+
+        # Line count bias (Minor fallback)
+        score += (trial_n - 1) * 50.0
+
+        # 4. Tiering (CRITICAL FOR ACCURACY)
+        tier = 3
+        if is_single_word:
+            tier = 1 if trial_n == 1 else 4
+        elif is_short_sentence:
+            # 1-2 lines is Tier 1 for very short
+            if len(preprocessed_text) < 15:
+                tier = 1 if trial_n == 1 else 3
+            elif trial_n <= 3:
+                tier = 1 if hyphen_count <= 1 else 2
+            else:
+                tier = 4
+        elif trial_n <= 4:
+            tier = 1 if hyphen_count <= 1 else 2
+        elif trial_n <= 5: 
+            tier = 1 if hyphen_count == 0 else 2
+        
+        return (tier, score, trial_n, ranges, hyphen_flags)
+
+    def _evaluate_candidate_v2(
+        self, trial_n, ranges, hyphen_flags, profile, target_ratios,
+        atoms, n, cum_advances, target_aspect_ratio,
+        is_single_word, is_short_sentence, preprocessed_text,
+        bubble_h=0.0, leading_px=0.0
+    ):
+        """
+        Improved candidate evaluator:
+        1) keeps hard geometric guards for oval text,
+        2) penalizes wobble and ugly short inner lines,
+        3) strongly discourages long single-line layouts.
+        """
+        if not ranges:
+            return None
+
+        hyphen_count = sum(1 for h in hyphen_flags if h)
+        if hyphen_count > 3:
+            return None
+
+        line_widths: List[float] = []
+        line_texts: List[str] = []
+        line_words: List[List[str]] = []
+        for i, (rstart, rend) in enumerate(ranges):
+            if rstart >= rend:
+                return None
+
+            te = rend
+            while te > rstart and atoms[te - 1].is_space:
+                te -= 1
+            width = cum_advances[te] - cum_advances[rstart]
+            if hyphen_flags[i]:
+                width += self.hyphen_width_px
+            line_widths.append(width)
+
+            line_text = _line_text_from_range(
+                atoms, rstart, rend, preprocessed_text, hyphen_flags[i]
+            )
+            if not line_text:
+                return None
+            line_texts.append(line_text)
+            line_words.append(_extract_word_tokens(line_text))
+
+        max_w = max(line_widths) if line_widths else 0.0
+        if max_w <= 0:
+            return None
+
+        char_count = len(preprocessed_text.strip())
+        word_count = len(_extract_word_tokens(preprocessed_text))
+        bubble_ar = max(0.1, target_aspect_ratio or 1.0)
+        is_box_profile = profile in ("box", "background")
+        is_background_profile = profile == "background"
+
+        for li in range(1, len(ranges)):
+            idx = ranges[li][0]
+            while idx < n and atoms[idx].is_space:
+                idx += 1
+            if idx < n and atoms[idx].start_idx < len(preprocessed_text):
+                if preprocessed_text[atoms[idx].start_idx] in ("-", "вЂ”", "вЂ“"):
+                    return None
+
+        if profile == "oval" and trial_n > 1:
+            if trial_n == 2:
+                if min(line_widths) / max_w < 0.82:
+                    return None
+            else:
+                mid_r = trial_n // 2
+                jitter = max_w * (0.06 if trial_n <= 4 else 0.10)
+                for i in range(mid_r):
+                    if line_widths[i] > line_widths[i + 1] + jitter:
+                        return None
+                for i in range(mid_r, trial_n - 1):
+                    if line_widths[i] < line_widths[i + 1] - jitter:
+                        return None
+
+                center_l = (trial_n - 1) // 2
+                center_r = trial_n // 2
+                if line_widths[center_l] < max_w * 0.74 or line_widths[center_r] < max_w * 0.74:
+                    return None
+
+                visual_center = (trial_n - 1) / 2.0
+                for i, words in enumerate(line_words):
+                    width_ratio = line_widths[i] / max_w
+                    dist_to_center = abs(i - visual_center)
+                    if trial_n >= 5 and dist_to_center <= 1.0 and width_ratio < 0.52:
+                        return None
+                    if 0 < i < trial_n - 1 and len(words) == 1:
+                        token = _normalize_token(words[0]) if words else ""
+                        if token and len(token) <= 3 and dist_to_center <= 1.5 and width_ratio < 0.50:
+                            return None
+
+        score = 0.0
+        score += hyphen_count * 3000.0
+
+        text_h = trial_n * (leading_px or self.leading_px)
+        text_ar = max_w / text_h if text_h > 0 else 1.0
+        if is_background_profile:
+            ideal_ar = max(2.2, min(7.5, bubble_ar))
+        elif is_box_profile:
+            ideal_ar = max(0.95, min(2.0, bubble_ar * 0.95))
+        else:
+            ideal_ar = 0.9
+        ar_diff = abs(math.log(max(text_ar, 0.05) / ideal_ar))
+        score += ar_diff * (1800.0 if is_background_profile else 3000.0 if is_box_profile else 4000.0)
+
+        if bubble_h > 0:
+            fill_v = text_h / bubble_h
+            if is_background_profile:
+                if fill_v < 0.42:
+                    score += (0.42 - fill_v) * 12000.0
+                elif fill_v > 0.92:
+                    score += (fill_v - 0.92) * 9000.0
+            elif is_box_profile:
+                if fill_v < 0.45:
+                    score += (0.45 - fill_v) * 6000.0
+                elif fill_v > 0.92:
+                    score += (fill_v - 0.92) * 9000.0
+            else:
+                if fill_v < 0.40:
+                    score += (0.40 - fill_v) * 2000.0
+                elif fill_v > 0.90:
+                    score += (fill_v - 0.90) * 8000.0
+
+        sym_penalty = 0.0
+        for i in range(trial_n // 2):
+            opp = trial_n - 1 - i
+            diff = abs(line_widths[i] - line_widths[opp]) / max_w
+            sym_penalty += diff
+        score += sym_penalty * (220.0 if is_background_profile else 500.0 if is_box_profile else 300.0)
+
+        actual_ratios = [w / max_w for w in line_widths]
+        if profile == "oval" and target_ratios:
+            shape_err = sum((a - t) ** 2 for a, t in zip(actual_ratios, target_ratios)) / trial_n
+            score += shape_err * 8000.0
+
+            for i in range(trial_n - 1):
+                jump = abs(actual_ratios[i + 1] - actual_ratios[i])
+                if jump > 0.28:
+                    score += ((jump - 0.28) ** 2) * 15000.0
+
+            if len(actual_ratios) >= 3:
+                smoothness = 0.0
+                for i in range(1, len(actual_ratios) - 1):
+                    prev_delta = actual_ratios[i] - actual_ratios[i - 1]
+                    next_delta = actual_ratios[i + 1] - actual_ratios[i]
+                    smoothness += abs(next_delta - prev_delta)
+                score += smoothness * 2200.0
+        elif is_box_profile:
+            spread = max(actual_ratios) - min(actual_ratios)
+            score += spread * (2800.0 if is_background_profile else 5200.0)
+
+            for i in range(trial_n - 1):
+                jump = abs(actual_ratios[i + 1] - actual_ratios[i])
+                if jump > 0.20:
+                    score += ((jump - 0.20) ** 2) * (9000.0 if is_background_profile else 17000.0)
+
+            if trial_n >= 3:
+                for i in range(1, trial_n - 1):
+                    if actual_ratios[i] < 0.68:
+                        score += (0.68 - actual_ratios[i]) * 9000.0
+            if trial_n >= 2 and actual_ratios[-1] > max(actual_ratios[:-1]) + 0.14:
+                score += (actual_ratios[-1] - max(actual_ratios[:-1]) - 0.14) * 12000.0
+
+        visual_center = (trial_n - 1) / 2.0
+        for i, words in enumerate(line_words):
+            width_ratio = line_widths[i] / max_w
+            dist_to_center = abs(i - visual_center)
+            stripped = line_texts[i].strip()
+            ends_punct = any(stripped.endswith(p) for p in TAIL_PUNCTUATION)
+            is_edge = i in (0, trial_n - 1)
+
+            if not is_edge and len(words) <= 1:
+                token = _normalize_token(words[0]) if words else ""
+                if token:
+                    penalty = 3500.0
+                    if token in SOFT_SHORT_WORDS or len(token) <= 3:
+                        penalty += 3000.0
+                    if dist_to_center <= 1.0:
+                        penalty += 2500.0
+                    if width_ratio < 0.58:
+                        penalty += (0.58 - width_ratio) * 9000.0
+                    score += penalty
+
+            if i == trial_n - 1 and trial_n > 2 and width_ratio < 0.34:
+                tail_penalty = 3200.0 + (0.34 - width_ratio) * 7000.0
+                if ends_punct:
+                    tail_penalty *= 0.40
+                elif len(words) <= 2:
+                    tail_penalty *= 0.65
+                score += tail_penalty
+
+        if trial_n == 1 and not is_single_word:
+            if is_background_profile:
+                if bubble_ar < 5.0 and (char_count >= 26 or word_count >= 4):
+                    score += 9000.0
+                elif bubble_ar >= 5.0 and char_count >= 38:
+                    score += 2500.0
+            else:
+                if char_count >= 18 or word_count >= 3:
+                    score += 18000.0 if profile == "oval" else 12000.0
+                elif char_count >= 12:
+                    score += 7000.0
+                if "-" in preprocessed_text and char_count >= 14:
+                    score += 4000.0
+        elif trial_n == 2 and char_count >= 16 and word_count >= 3:
+            score -= 5200.0 if profile == "oval" else 2200.0
+
+        if is_background_profile:
+            if bubble_ar >= 4.2 and trial_n > 2:
+                score += 20000.0 + (trial_n - 2) * 6000.0
+            elif trial_n > 3:
+                score += (trial_n - 3) * 9000.0
+
+        ideal_n = 3
+        if is_background_profile:
+            if char_count < 24:
+                ideal_n = 1 if bubble_ar >= 5.5 else 2
+            elif char_count < 52:
+                ideal_n = 2
+            else:
+                ideal_n = 3
+        elif is_box_profile:
+            if char_count < 16:
+                ideal_n = 1
+            elif char_count < 34:
+                ideal_n = 2
+            elif char_count < 58:
+                ideal_n = 3
+            elif char_count < 86:
+                ideal_n = 4
+            else:
+                ideal_n = 5
+        else:
+            if char_count < 16:
+                ideal_n = 1
+            elif char_count < 31:
+                ideal_n = 2
+            elif char_count < 52:
+                ideal_n = 3
+            elif char_count < 76:
+                ideal_n = 4
+            elif char_count < 105:
+                ideal_n = 5
+            else:
+                ideal_n = 6
+
+        if word_count >= 3 and char_count >= 18:
+            ideal_n = max(ideal_n, 2)
+        if word_count >= 6 and char_count >= 30:
+            ideal_n = max(ideal_n, 3)
+        if "-" in preprocessed_text and word_count >= 3 and char_count >= 18:
+            ideal_n = max(ideal_n, 2)
+
+        score += hyphen_count * 1500.0
+        score += abs(trial_n - ideal_n) * (4500.0 if is_background_profile else 5200.0 if is_box_profile else 6000.0)
+
+        if trial_n == 1:
+            score -= 2000.0
+        if trial_n == 3:
+            score -= 3000.0
+        if trial_n == 4:
+            score -= 1000.0
+
+        score += (trial_n - 1) * 50.0
+
+        tier = 3
+        if is_background_profile:
+            if hyphen_count > 1:
+                tier = 2 if trial_n <= 2 else 4
+            elif bubble_ar >= 4.2:
+                tier = 1 if trial_n <= 2 else 4
+            else:
+                tier = 1 if trial_n <= 2 else 2 if trial_n == 3 else 4
+        elif is_single_word:
+            tier = 1 if trial_n == 1 else 4
+        elif trial_n == 1 and profile == "oval" and (char_count >= 18 or word_count >= 3):
+            tier = 4
+        elif trial_n == 1 and (char_count >= 18 or word_count >= 3):
+            tier = 3
+        elif is_short_sentence:
+            if len(preprocessed_text) < 15:
+                tier = 1 if trial_n == 1 else 3
+            elif trial_n <= 3:
+                tier = 1 if hyphen_count <= 1 else 2
+            else:
+                tier = 4
+        elif trial_n <= 4:
+            tier = 1 if hyphen_count <= 1 else 2
+        elif trial_n <= 5:
+            tier = 1 if hyphen_count == 0 else 2
+
+        return (tier, score, trial_n, ranges, hyphen_flags)
 
     def _distribute_to_shape(
         self,
