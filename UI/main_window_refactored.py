@@ -9,21 +9,24 @@ MainWindow (REFACTORED) - Тонкий UI слой с DI
 - Делегирование логики в ViewModel
 """
 
-from PyQt6.QtWidgets import QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QInputDialog
-from PyQt6.QtCore import QSettings, QEvent, Qt
+from PyQt6.QtWidgets import QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QInputDialog, QFileDialog, QLabel
+from PyQt6.QtCore import QSettings, QEvent, Qt, QPoint, QUrl
+from PyQt6 import sip
 
 # UI Components (SRP)
-from UI.components import ToolbarWidget, TopControlsWidget, StatusBarWidget
+from UI.components import ToolbarWidget, TopControlsWidget
 from UI.components.redakt_panel_widget import RedaktPanelWidget, TAB_STRIP_WIDTH, PANEL_CONTENT_WIDTH
 from UI.components.redakt_connector_overlay import RedaktConnectorOverlay
-from UI.workers import StyleDetectionWorker
+from UI.components.document_tab_bar import DocumentTabBar
+from UI.workers import FormTextWorker, StyleDetectionWorker
 from UI.canvas import EditorCanvas
+from UI.canvas.enums import AppMode
 from UI.viewmodels import MainViewModel
 
 # Application Services (через DI)
 from core.di_container import get_container
 from application.services import DetectionService, OCRService, ExportService
-from application.services.text_form_service import run_form_for_bubbles, calculate_auto_centering
+from application.services.text_form_service import calculate_auto_centering
 
 # Legacy components (постепенная миграция)
 from utils.text_presets import PresetManager
@@ -90,15 +93,47 @@ class MainWindowRefactored(QMainWindow):
         # UI Setup
         self._setup_window()
         self._setup_ui()
+        self._form_text_worker = None
         self._connect_signals()
-        # Paste Redakt (AI и vector) доступны только при загруженном редакте; vector — только если установлен sentence-transformers
-        self.top_controls.btn_paste_redakt.setEnabled(self.viewmodel.has_redakt())
+        # Paste Redakt доступен только при загруженном редакте; vector — только если установлен sentence-transformers
         self._update_paste_redakt_vector_button()
         # Первичная синхронизация страницы и статуса Photoshop
-        self._sync_ps_page_from_bridge()
+        # self._sync_ps_page_from_bridge() # Removed in favor of polling
         
         print("[MainWindow] ✓ Initialized (Refactored with DI)")
-    
+        
+        # Restore backend state
+        self._restore_backend_state()
+
+    def _restore_backend_state(self):
+        """
+        Восстановить состояние бэкенда из настроек (OCR язык и пр.).
+        UI уже восстановил визуальное состояние (в TopControls), но бэкенд
+        по умолчанию инициализируется с дефолтными значениями (Korean).
+        """
+        try:
+            # 1. OCR Language
+            saved_lang_name = self.settings.value("ocr_language", "Korean (Манхва)")
+            
+            # Logic: saved value can be Display Name ("English") or Code ("en")
+            # 1. Try treating as Display Name
+            if saved_lang_name in self.ocr_langs:
+                lang_code = self.ocr_langs[saved_lang_name]
+            # 2. Try treating as Code (check values)
+            elif saved_lang_name in self.ocr_langs.values():
+                lang_code = saved_lang_name
+            else:
+                lang_code = "korean"
+            
+            # Если сохраненный язык отличается от дефолтного (korean),
+            # нужно явно обновить бэкенд.
+            if lang_code != "korean":
+                print(f"[MainWindow] Restoring OCR language: {saved_lang_name} -> {lang_code}")
+                self.viewmodel.set_ocr_language(lang_code)
+                
+        except Exception as e:
+            print(f"[MainWindow] Failed to restore backend state: {e}")
+
     def _init_viewmodel(self):
         """
         Инициализировать ViewModel с зависимостями из DI
@@ -121,6 +156,14 @@ class MainWindowRefactored(QMainWindow):
                 settings=self.settings
             )
             
+            # Apply initial settings to services
+            filter_logos = getattr(self._app_settings, "filter_logos", False)
+            if hasattr(detection_service, "set_filter_logos"):
+                detection_service.set_filter_logos(filter_logos)
+            self.viewmodel.set_export_psd_debug_txt_enabled(
+                getattr(self._app_settings, "export_psd_debug_txt", True)
+            )
+            
             print("[MainWindow] ✓ ViewModel initialized with DI services")
         except Exception as e:
             print(f"[MainWindow] ✗ ViewModel init failed: {e}")
@@ -131,9 +174,24 @@ class MainWindowRefactored(QMainWindow):
         """Настройка главного окна"""
         self.setWindowTitle("Manhwa Helper AI v0.4 (Refactored)")
         self.resize(1400, 900)
-        
+
+        # Drag-and-drop папок (PSD Folder Mode)
+        self.setAcceptDrops(True)
+
         # Photoshop Dark Mode theme (QSS + tooltips)
         apply_photoshop_dark_theme(self)
+
+        # Постоянный виджет статуса: кол-во детекций + размер изображения (справа снизу)
+        self._info_label = QLabel("")
+        self._info_label.setStyleSheet(
+            "color: #909090; font-size: 12px; padding: 0 10px;"
+        )
+        self._info_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.statusBar().addPermanentWidget(self._info_label)
+        self.statusBar().setStyleSheet(
+            "QStatusBar { background: #252525; color: #C0C0C0; border-top: 1px solid #1A1A1A; }"
+            "QStatusBar::item { border: none; }"
+        )
     
     def _setup_ui(self):
         """
@@ -160,6 +218,8 @@ class MainWindowRefactored(QMainWindow):
         center_layout = QVBoxLayout(center_widget)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
+        self.center_widget = center_widget
+        self.center_layout = center_layout
         
         # 2.1 Top Controls
         # Language mapping: display name -> PaddleOCR code (ch = китайский упрощённый)
@@ -177,6 +237,11 @@ class MainWindowRefactored(QMainWindow):
             parent=self
         )
         center_layout.addWidget(self.top_controls)
+        
+        # 2.0 Document Tabs
+        self.tab_bar = DocumentTabBar(self)
+        self.tab_bar.document_activated.connect(self._on_tab_activated)
+        center_layout.addWidget(self.tab_bar)
         # Pulse animation for Scan PS while process is running
         self._scan_pulse = ScanPulseAnimation(self.top_controls.btn_scan, self)
         
@@ -192,10 +257,13 @@ class MainWindowRefactored(QMainWindow):
         # Контейнер: только центр (панель редакта — выдвижная шторка поверх правого края)
         self.center_container = QWidget()
         self.center_container.installEventFilter(self)
+        # Отслеживаем ресайз viewport (скроллбары) для корректного позиционирования панельки
+        self.canvas.viewport().installEventFilter(self)
         container_layout = QHBoxLayout(self.center_container)
         container_layout.setContentsMargins(0, 0, 0, 0)
         container_layout.setSpacing(0)
         container_layout.addWidget(center_widget)
+        self.center_container_layout = container_layout
         # Панель редакта: не в layout, выдвигается из правого края (Photoshop-like)
         self.redakt_panel = RedaktPanelWidget(self.center_container)
         self.redakt_panel.setVisible(False)
@@ -204,12 +272,11 @@ class MainWindowRefactored(QMainWindow):
             self.center_container, self.redakt_panel, self.canvas
         )
         self.redakt_overlay.setStyleSheet("background: transparent;")
-        self.redakt_panel.scroll.verticalScrollBar().valueChanged.connect(self.redakt_overlay.update)
+        self.redakt_overlay.setVisible(False)
+        self.redakt_panel.scroll.verticalScrollBar().valueChanged.connect(self.redakt_overlay.repaint)
         main_layout.addWidget(self.center_container)
         
-        # === 3. STATUS BAR ===
-        self.status_bar_widget = StatusBarWidget(self)
-        self.statusBar().addPermanentWidget(self.status_bar_widget)
+
     
     def _connect_signals(self):
         """
@@ -226,7 +293,6 @@ class MainWindowRefactored(QMainWindow):
         self.top_controls.scan_requested.connect(self._on_scan_requested)
         self.top_controls.clean_requested.connect(self._on_clean_requested)
         self.top_controls.load_redakt_requested.connect(self._on_load_redakt)
-        self.top_controls.paste_redakt_requested.connect(self._on_paste_redakt)
         self.top_controls.paste_redakt_vector_requested.connect(self._on_paste_redakt_vector)
         self.top_controls.clear_redakt_requested.connect(self._on_clear_redakt)
         self.redakt_overlay.link_removed.connect(self._on_redakt_link_removed)
@@ -234,24 +300,31 @@ class MainWindowRefactored(QMainWindow):
         self.redakt_panel.line_link_remove_requested.connect(
             lambda redakt_index, bubble_id: self._on_redakt_link_removed(bubble_id, redakt_index)
         )
+        self.redakt_panel.lines_link_remove_requested.connect(self._on_redakt_links_removed)
         self.redakt_panel.line_add_above_requested.connect(self._on_redakt_add_above)
         self.redakt_panel.line_add_below_requested.connect(self._on_redakt_add_below)
         self.redakt_panel.line_edit_requested.connect(self._on_redakt_line_edit)
         self.redakt_panel.line_delete_requested.connect(self._on_redakt_line_delete)
+        self.redakt_panel.lines_delete_requested.connect(self._on_redakt_lines_deleted)
         self.redakt_panel.line_unmark_passed_requested.connect(self._on_redakt_line_unmark_passed)
+        self.redakt_panel.lines_unmark_passed_requested.connect(self._on_redakt_lines_unmarked)
         self.redakt_panel.line_mark_passed_requested.connect(self._on_redakt_line_mark_passed)
         self.redakt_panel.erase_drag_started.connect(self._on_redakt_erase_drag_started)
         self.redakt_panel.erase_drag_ended.connect(self._on_redakt_erase_drag_ended)
+        self.redakt_panel.merge_selected_requested.connect(self._on_redakt_merge_selected)
+        self.redakt_panel.backspace_requested.connect(self._on_redakt_backspace)
         self.top_controls.export_requested.connect(self._on_export_requested)
         self.top_controls.form_text_requested.connect(self._on_form_text_requested)
         self.top_controls.center_text_requested.connect(self._on_center_text_requested)
         self.top_controls.language_changed.connect(self._on_language_changed)
         self.top_controls.preset_changed.connect(self._on_preset_changed)
         self.toolbar.open_preset_editor_requested.connect(self._on_open_preset_editor)
-        self.top_controls.page_prev_requested.connect(self._on_page_prev)
-        self.top_controls.page_next_requested.connect(self._on_page_next)
         self.top_controls.detect_styles_requested.connect(self._on_detect_styles_requested)
-        
+
+        # === PSD FOLDER MODE SIGNALS ===
+        self.top_controls.load_psd_folder_requested.connect(self._on_load_psd_folder)
+        self.top_controls.app_mode_toggle_requested.connect(self._on_app_mode_toggle)
+
         # === VIEWMODEL SIGNALS ===
         self.viewmodel.scan_started.connect(self._on_scan_started)
         self.viewmodel.scan_finished.connect(self._on_scan_finished)
@@ -265,8 +338,21 @@ class MainWindowRefactored(QMainWindow):
         self.viewmodel.scan_finished.connect(self._on_scan_finished_for_redakt)
         self.viewmodel.redakt_lines_changed.connect(self._refresh_redakt_panel)
         self.viewmodel.language_changed.connect(self._on_language_change_complete)
+        self.viewmodel.documents_changed.connect(self._on_documents_changed)
+        self.viewmodel.active_document_changed.connect(self._on_active_document_changed)
+        self.viewmodel.active_document_preview_ready.connect(self.canvas.load_preview_from_path)
+        # PSD Folder Mode ViewModel signals
+        self.viewmodel.psd_folder_load_started.connect(self._on_psd_folder_load_started)
+        self.viewmodel.psd_folder_load_finished.connect(self._on_psd_folder_load_finished)
+        self.viewmodel.psd_folder_load_error.connect(self._on_psd_folder_load_error)
+        self.viewmodel.psd_folder_export_finished.connect(self._on_psd_folder_export_finished)
 
         self._apply_redakt_erase_modifier()
+
+        # FIX (0xC0000005): регистрируем callback для удаления невалидных баблов с canvas
+        # из главного потока по завершении OCR (вместо вызова из worker-потока).
+        self.viewmodel._canvas_remove_callback = self.canvas.remove_bubble_by_id
+
     
     # ========================================
     # SLOT HANDLERS (делегируют в ViewModel)
@@ -287,10 +373,126 @@ class MainWindowRefactored(QMainWindow):
             self.canvas.redo_action.trigger()
     
     def _on_scan_requested(self):
-        """Запрос сканирования. Синхронизируем текущую страницу и документ с Photoshop (если пользователь сам перелистнул)."""
+        """Запрос сканирования."""
         print("[MainWindow] Scan requested")
-        self._sync_ps_page_from_bridge()  # Синхронизация: на какой странице мы и название документа
         self.viewmodel.start_scan()
+
+    # ========================================
+    # PSD FOLDER MODE HANDLERS
+    # ========================================
+
+    def _on_app_mode_toggle(self, mode: AppMode):
+        """Переключение режима приложения (PS ↔ PSD Folder)."""
+        self.viewmodel.set_app_mode(mode)
+        self.top_controls.set_app_mode(mode)
+
+        in_folder_mode = (mode == AppMode.PSD_FOLDER)
+        # Вкладки документов Photoshop не нужны в режиме папки
+        self.tab_bar.setVisible(not in_folder_mode)
+
+        if in_folder_mode:
+            self._show_status("PSD Folder Mode activated. Load a PSD folder to begin.", 5000)
+        else:
+            self._show_status("PS Connected Mode activated.", 3000)
+
+    def _on_load_psd_folder(self):
+        """Диалог выбора папки с PSD-файлами."""
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select PSD Chapter Folder",
+            "",
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if folder:
+            self._load_psd_folder_path(folder)
+
+    def _load_psd_folder_path(self, folder_path: str):
+        """Загрузить папку с PSD-файлами (из диалога или drag-and-drop)."""
+        print(f"[MainWindow] Loading PSD folder: {folder_path}")
+        self.viewmodel.load_psd_folder(folder_path)
+
+    # --- PSD Folder ViewModel callbacks ---
+
+    def _on_psd_folder_load_started(self):
+        """Начало загрузки папки PSD."""
+        self.top_controls.set_load_psd_folder_enabled(False)
+        self.top_controls.set_scan_folder_enabled(False)
+        self._show_status("Loading PSD folder...", 0)
+
+    def _on_psd_folder_load_finished(self, combined_png_path: str):
+        """Папка PSD загружена — показать объединённый скан в канвасе."""
+        self.top_controls.set_load_psd_folder_enabled(True)
+        self.top_controls.set_scan_folder_enabled(True)
+        self.canvas.load_image(combined_png_path)
+        pages_count = (
+            len(self.viewmodel._psd_folder_service.pages)
+            if self.viewmodel._psd_folder_service
+            else 0
+        )
+        self._show_status(
+            f"PSD folder loaded: {pages_count} pages. Press Scan to detect bubbles.", 8000
+        )
+        self._update_info_label()
+        play_action_sound("scan_done")
+
+    def _on_psd_folder_load_error(self, error_msg: str):
+        """Ошибка загрузки папки PSD."""
+        self.top_controls.set_load_psd_folder_enabled(True)
+        self.top_controls.set_scan_folder_enabled(True)
+        show_notification(self, "PSD Load Error", error_msg, LEVEL_ERROR)
+
+    def _on_psd_folder_export_finished(self, count: int):
+        """Экспорт в PSD-файлы завершён."""
+        show_notification(
+            self,
+            "PSD Export Complete",
+            f"Exported {count} bubbles.\nOriginal PSD files updated in-place.",
+            LEVEL_INFO,
+        )
+        play_action_sound("export_done")
+
+    # ========================================
+    # DRAG-AND-DROP (папки для PSD Folder Mode)
+    # ========================================
+
+    def dragEnterEvent(self, event):
+        """Принять drag если это папка."""
+        if event.mimeData().hasUrls():
+            urls = event.mimeData().urls()
+            if urls and self._is_folder_url(urls[0]):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            urls = event.mimeData().urls()
+            if urls and self._is_folder_url(urls[0]):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dropEvent(self, event):
+        """Drop папки — переключить в PSD Folder Mode и загрузить."""
+        if event.mimeData().hasUrls():
+            urls = event.mimeData().urls()
+            for url in urls:
+                if self._is_folder_url(url):
+                    folder_path = url.toLocalFile()
+                    # Автоматически переключиться в PSD Folder Mode
+                    if self.viewmodel.app_mode != AppMode.PSD_FOLDER:
+                        self._on_app_mode_toggle(AppMode.PSD_FOLDER)
+                    self._load_psd_folder_path(folder_path)
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    @staticmethod
+    def _is_folder_url(url: QUrl) -> bool:
+        """Проверить что URL указывает на папку (не файл)."""
+        import os
+        local = url.toLocalFile()
+        return bool(local) and os.path.isdir(local)
     
     def _open_style_calibration(self):
         """Открыть диалог калибровки стилей."""
@@ -322,6 +524,20 @@ class MainWindowRefactored(QMainWindow):
         """Обработать изменение настроек."""
         self._app_settings = settings
         self._apply_redakt_erase_modifier()
+        self.viewmodel.set_export_psd_debug_txt_enabled(
+            getattr(settings, "export_psd_debug_txt", True)
+        )
+        
+        # Apply filter_logos setting to detector service
+        try:
+            detection_service = self.container.resolve(DetectionService)
+            if hasattr(detection_service, "set_filter_logos"):
+                detection_service.set_filter_logos(getattr(settings, "filter_logos", False))
+                # If we wanted to re-scan immediately, we could do it here, but usually better to wait for user action
+        except Exception as e:
+            print(f"[MainWindow] Failed to update detection settings: {e}")
+        self._show_status("Settings updated", 2500)
+        play_action_sound("settings_done")
 
     def _apply_redakt_erase_modifier(self):
         """Применить комбинацию клавиш для удаления строк редакта (любая комбинация + ПКМ)."""
@@ -345,7 +561,7 @@ class MainWindowRefactored(QMainWindow):
 
         self._style_worker = StyleDetectionWorker(
             img_path,
-            list(self.canvas.current_bubbles),
+            [b.bubble_data for b in self.canvas.current_bubbles if not sip.isdeleted(b)],
             self._style_detector_config,
         )
         self._style_worker.progress.connect(self._on_style_progress)
@@ -364,6 +580,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_style_error(self, msg: str):
         self.top_controls.set_styles_enabled(True)
+        self._show_status(f"Style Detection failed: {msg}", 5000)
         show_notification(self, "Error", f"Style Detection failed: {msg}", LEVEL_WARNING)
 
     def _on_clean_requested(self):
@@ -373,12 +590,21 @@ class MainWindowRefactored(QMainWindow):
         if not self.viewmodel.bubbles:
             show_notification(self, "Info", "No bubbles to clean", LEVEL_INFO)
             return
+        self._show_status("Cleaning empty bubbles and conflicts...", 0)
         
         # Clean empty bubbles через ViewModel
         result = self.viewmodel.clean_empty_bubbles()
         
         # Обновить canvas
-        self.canvas.set_bubbles(self.viewmodel.bubbles, self.viewmodel._current_image_path)
+        if getattr(self.canvas, "current_image_path", None) == self.viewmodel._current_image_path and self.canvas.image_item is not None:
+            self.canvas.set_bubbles(self.viewmodel.bubbles)
+        else:
+            self.canvas.set_bubbles(self.viewmodel.bubbles, self.viewmodel._current_image_path)
+        self._update_info_label()
+        self._show_status(
+            f"Clean complete: removed {result.get('removed', 0)}, kept {result.get('kept', 0)}",
+            4000,
+        )
         play_action_sound("clean_done")
     
     def _on_load_redakt(self):
@@ -394,6 +620,7 @@ class MainWindowRefactored(QMainWindow):
                 return
             
             print(f"[MainWindow] Loading redakt from: {fname}")
+            self._show_status("Loading redakt...", 0)
             
             # Запустить загрузку (результат придёт через signal redakt_loaded)
             result = self.viewmodel.load_redakt_file(fname)
@@ -418,12 +645,11 @@ class MainWindowRefactored(QMainWindow):
             if success:
                 # Обновить кнопку через готовый метод
                 self.top_controls.update_redakt_button_text(count)
-                # Paste Redakt (AI и vector) при загруженном редакте
-                self.top_controls.btn_paste_redakt.setEnabled(True)
                 self._update_paste_redakt_vector_button()
                 # Показать панель редакта (выдвижная шторка из правого края)
-                self._position_redakt_panel(TAB_STRIP_WIDTH + PANEL_CONTENT_WIDTH)
                 self.redakt_panel.setVisible(True)
+                self._position_redakt_panel(TAB_STRIP_WIDTH + PANEL_CONTENT_WIDTH)
+                self._update_redakt_overlay_geometry()
                 self.redakt_panel.raise_()
                 self._refresh_redakt_panel()
                 print(f"[MainWindow] ✓ Button updated")
@@ -441,50 +667,102 @@ class MainWindowRefactored(QMainWindow):
             import traceback
             traceback.print_exc()
     
-    def _on_paste_redakt(self):
-        """Вставка редакта (AI)"""
-        print("[MainWindow] Paste redakt requested")
-        self.top_controls.btn_paste_redakt.setEnabled(False)
-        self.top_controls.btn_paste_redakt_vector.setEnabled(False)
-        print("[MainWindow] Paste redakt: calling viewmodel.paste_redakt_smart()")
-        self.viewmodel.paste_redakt_smart()
-        print("[MainWindow] Paste redakt: viewmodel call returned (worker runs in background)")
-    
     def _on_clear_redakt(self):
         """Очистка редакта"""
         print("[MainWindow] Clear redakt requested")
         self.viewmodel.clear_redakt()
         self._hide_redakt_panel()
-        # Reset button text and disable Paste Redakt (AI и vector)
         self.top_controls.reset_redakt_button()
-        self.top_controls.btn_paste_redakt.setEnabled(False)
-        self.top_controls.btn_paste_redakt_vector.setEnabled(False)
+        self._update_paste_redakt_vector_button()
+        self._show_status("Redakt cleared", 2500)
+        play_action_sound("redakt_cleared")
+
+    def _update_canvas_viewport_for_redakt_panel(self, width: int):
+        if not hasattr(self, "canvas") or self.canvas is None:
+            return
+        try:
+            reserved_width = max(0, int(width))
+            if hasattr(self, "center_container_layout") and self.center_container_layout is not None:
+                self.center_container_layout.setContentsMargins(0, 0, reserved_width, 0)
+                self.center_container_layout.invalidate()
+                self.center_container_layout.activate()
+            # Важно: viewportMargins не двигает scrollbar QGraphicsView, поэтому держим его нулевым.
+            self.canvas.setViewportMargins(0, 0, 0, 0)
+            self.canvas.updateGeometry()
+        except Exception:
+            pass
     
     def _position_redakt_panel(self, width=None):
         """Позиционировать панель редакта по правому краю (выдвижная шторка)."""
         c = self.center_container
         w = width if width is not None else self.redakt_panel.width()
-        self.redakt_panel.setGeometry(c.width() - w, 0, w, c.height())
+        self._update_canvas_viewport_for_redakt_panel(w if self.redakt_panel.isVisible() else 0)
+        
+        # Вычисляем Y и Height относительно viewport канваса, 
+        # чтобы не перекрывать TopControls и нижний скроллбар.
+        if hasattr(self, 'canvas'):
+            viewport = self.canvas.viewport()
+            # Мапим верхний левый угол viewport в координаты center_container
+            # mapToGlobal -> mapFromGlobal надежнее всего для вложенных виджетов
+            top_left_global = viewport.mapToGlobal(QPoint(0, 0))
+            top_left_local = c.mapFromGlobal(top_left_global)
+            
+            y = top_left_local.y()
+            h = viewport.height()
+        else:
+            y = 0
+            h = c.height()
+
+        self.redakt_panel.setGeometry(c.width() - w, y, w, h)
         self.redakt_panel.raise_()
+
+    def _update_redakt_overlay_geometry(self):
+        """Держать overlay только над канвасом, чтобы не перекрывать верхние контролы."""
+        if not hasattr(self, "redakt_overlay") or not hasattr(self, "canvas"):
+            return
+        try:
+            viewport = self.canvas.viewport()
+            top_left = self.center_container.mapFromGlobal(
+                viewport.mapToGlobal(QPoint(0, 0))
+            )
+            self.redakt_overlay.setGeometry(
+                top_left.x(),
+                top_left.y(),
+                viewport.width(),
+                viewport.height(),
+            )
+            if self.redakt_panel.isVisible() and self.viewmodel.has_redakt():
+                self.redakt_overlay.setVisible(True)
+                self.redakt_overlay.raise_()
+            else:
+                self.redakt_overlay.setVisible(False)
+        except Exception:
+            pass
 
     def _on_redakt_panel_width_changed(self, new_width: int):
         """Ширина панели изменилась после сворачивания/разворачивания — перепозиционировать."""
         self._position_redakt_panel(new_width)
         if hasattr(self, "redakt_overlay"):
-            self.redakt_overlay.update()
+            self.redakt_overlay.repaint()
 
     def _hide_redakt_panel(self):
         """Скрыть панель редакта"""
         self.redakt_panel.setVisible(False)
+        self._update_canvas_viewport_for_redakt_panel(0)
         if hasattr(self, 'redakt_overlay'):
-            self.redakt_overlay.update()
+            self.redakt_overlay.setVisible(False)
+            self.redakt_overlay.repaint()
 
     def _refresh_redakt_panel(self):
         """Обновить список строк в панели редакта и оверлей линий"""
+        self._update_paste_redakt_vector_button()
         if not self.viewmodel.has_redakt():
+            self.redakt_overlay.setVisible(False)
             return
         self.redakt_panel.set_redakt_lines(self.viewmodel.get_redakt_lines())
-        self.redakt_overlay.update()
+        self._update_redakt_overlay_geometry()
+        self.redakt_overlay.setVisible(self.redakt_panel.isVisible())
+        self.redakt_overlay.repaint()
 
     def _on_scan_finished_for_redakt(self, bubbles: list):
         """После скана — пометить использованные строки редакта как «пройденные» и обновить панель."""
@@ -492,31 +770,39 @@ class MainWindowRefactored(QMainWindow):
         self._refresh_redakt_panel()
 
     def _update_paste_redakt_vector_button(self):
-        """Включить кнопку Paste Redakt (vector) только при загруженном редакте и установленном sentence-transformers."""
+        """Обновить состояние кнопки Paste Redakt по наличию редакта."""
         from utils.validation_engine import is_vector_available
         has_redakt = self.viewmodel.has_redakt()
         vector_ok = is_vector_available()
-        self.top_controls.btn_paste_redakt_vector.setEnabled(has_redakt and vector_ok)
-        if not vector_ok:
+        self.top_controls.btn_paste_redakt_vector.setEnabled(has_redakt)
+        if not has_redakt:
             self.top_controls.btn_paste_redakt_vector.setToolTip(
-                "Vector matching requires: pip install sentence-transformers"
+                "Load redakt first"
+            )
+        elif not vector_ok:
+            self.top_controls.btn_paste_redakt_vector.setToolTip(
+                "Vector model is unavailable right now. Click to retry and see the exact error."
             )
         else:
             self.top_controls.btn_paste_redakt_vector.setToolTip(
                 "Match redakt to bubbles using multilingual vector similarity"
             )
 
-    def _on_redakt_match_done(self):
-        """Paste Redakt (AI или vector) завершён — включить кнопки и обновить панель"""
-        self.top_controls.btn_paste_redakt.setEnabled(self.viewmodel.has_redakt())
+    def _on_redakt_match_done(self, success: bool = True):
+        """Paste Redakt завершён — включить кнопку и обновить панель."""
         self._update_paste_redakt_vector_button()
         self._refresh_redakt_panel()
-        play_action_sound("paste_redakt_done")
+        if success:
+            self._show_status("Paste Redakt completed", 3500)
+            play_action_sound("paste_redakt_done")
 
     def _on_paste_redakt_vector(self):
         """Вставка редакта (vector)"""
-        self.top_controls.btn_paste_redakt.setEnabled(False)
+        # Sync canvas changes to repo before paste (fix for class reset)
+        self._sync_canvas_to_repo()
+        
         self.top_controls.btn_paste_redakt_vector.setEnabled(False)
+        self._show_status("Paste Redakt: vector matching in progress...", 0)
         self.viewmodel.paste_redakt_vector()
 
     def _on_bubble_deleted(self, bubble_id: int):
@@ -565,14 +851,27 @@ class MainWindowRefactored(QMainWindow):
         """ЛКМ по линии связи — удалить связь редакт–бабл"""
         self.viewmodel.remove_redakt_link(bubble_id, redakt_index)
         self._refresh_redakt_panel()
+        self._show_status("Redakt link removed", 2500)
+        play_action_sound("redakt_link_removed")
+
+    def _on_redakt_links_removed(self, indices):
+        removed = self.viewmodel.remove_redakt_links(list(indices or []))
+        self._refresh_redakt_panel()
+        if removed:
+            self._show_status(f"Redakt links removed: {removed}", 2500)
+            play_action_sound("redakt_link_removed")
 
     def _on_redakt_add_above(self, index: int):
         self.viewmodel.add_redakt_line_above(index)
         self._refresh_redakt_panel()
+        self._show_status("Added empty line above", 2000)
+        play_action_sound("redakt_line_added")
 
     def _on_redakt_add_below(self, index: int):
         self.viewmodel.add_redakt_line_below(index)
         self._refresh_redakt_panel()
+        self._show_status("Added empty line below", 2000)
+        play_action_sound("redakt_line_added")
 
     def _on_redakt_line_edit(self, index: int, current_text: str):
         text, ok = QInputDialog.getText(
@@ -582,22 +881,45 @@ class MainWindowRefactored(QMainWindow):
         if ok:
             self.viewmodel.edit_redakt_line(index, text)
             self._refresh_redakt_panel()
+            self._show_status("Redakt line updated", 2000)
+            play_action_sound("redakt_line_edited")
 
     def _on_redakt_line_delete(self, index: int):
         self.viewmodel.delete_redakt_line(index)
         if not getattr(self, "_redakt_erase_drag", False):
             self._refresh_redakt_panel()
+        self._show_status("Redakt line deleted", 2000)
+        play_action_sound("redakt_line_deleted")
+
+    def _on_redakt_lines_deleted(self, indices):
+        deleted = self.viewmodel.delete_redakt_lines(list(indices or []))
+        if not getattr(self, "_redakt_erase_drag", False):
+            self._refresh_redakt_panel()
+        if deleted:
+            self._show_status(f"Redakt lines deleted: {deleted}", 2500)
+            play_action_sound("redakt_line_deleted")
 
     def _on_redakt_line_mark_passed(self, index: int):
         """Пометить строку редакта красным (бинд + ЛКМ, одна или при проводке)."""
         self.viewmodel.mark_redakt_line_passed(index)
         if not getattr(self, "_redakt_erase_drag", False):
             self._refresh_redakt_panel()
+            self._show_status("Line marked as passed", 2000)
+            play_action_sound("redakt_line_updated")
 
     def _on_redakt_line_unmark_passed(self, index: int):
         """Снять красную пометку со строки редакта (контекстное меню)."""
         self.viewmodel.set_redakt_line_passed(index, False)
         self._refresh_redakt_panel()
+        self._show_status("Line mark removed", 2000)
+        play_action_sound("redakt_line_updated")
+
+    def _on_redakt_lines_unmarked(self, indices):
+        updated = self.viewmodel.set_redakt_lines_passed(list(indices or []), False)
+        self._refresh_redakt_panel()
+        if updated:
+            self._show_status(f"Line marks removed: {updated}", 2500)
+            play_action_sound("redakt_line_updated")
 
     def _on_redakt_erase_drag_started(self):
         self._redakt_erase_drag = True
@@ -605,6 +927,28 @@ class MainWindowRefactored(QMainWindow):
     def _on_redakt_erase_drag_ended(self):
         self._redakt_erase_drag = False
         self._refresh_redakt_panel()
+        self._show_status("Selected lines marked as passed", 2500)
+        play_action_sound("redakt_line_updated")
+
+    def _on_redakt_merge_selected(self, indices):
+        merged = self.viewmodel.merge_redakt_lines(list(indices or []))
+        if not merged:
+            return
+        self._refresh_redakt_panel()
+        self._show_status("Selected lines merged", 2500)
+        play_action_sound("redakt_merge_done")
+
+    def _on_redakt_backspace(self, indices):
+        links_removed, lines_deleted = self.viewmodel.handle_redakt_backspace(list(indices or []))
+        self._refresh_redakt_panel()
+        if links_removed or lines_deleted:
+            parts = []
+            if links_removed:
+                parts.append(f"links removed: {links_removed}")
+            if lines_deleted:
+                parts.append(f"lines deleted: {lines_deleted}")
+            self._show_status("Backspace: " + ", ".join(parts), 3000)
+            play_action_sound("redakt_backspace_done")
 
     def _on_redakt_line_clicked(self, redakt_index: int):
         """Клик по строке редакта — связать с выбранным баблом (если выбран)"""
@@ -617,32 +961,65 @@ class MainWindowRefactored(QMainWindow):
         bid = getattr(data, "id", None)
         if bid is None:
             return
+        # Убедиться, что новосозданный бабл попал в репо перед связыванием
+        if self.viewmodel.get_bubble_by_id(bid) is None:
+            try:
+                self.viewmodel.add_bubble(data)
+            except Exception as e:
+                print(f"[MainWindow] Could not add bubble {bid} to repo before link: {e}")
+        # Подробный лог для отладки падений при ручном связывании редакта
+        try:
+            from utils.debug_log import debug_log as file_debug_log
+        except Exception:
+            file_debug_log = None
+        if file_debug_log is not None:
+            try:
+                file_debug_log(
+                    "MainWindow._on_redakt_line_clicked",
+                    f"redakt_index={redakt_index} bubble_id={bid} "
+                    f"class={getattr(data, 'class_name', '?')} "
+                    f"rect=({getattr(data, 'x', '?')},{getattr(data, 'y', '?')},"
+                    f"{getattr(data, 'w', '?')},{getattr(data, 'h', '?')}) "
+                    f"text_len={len(str(getattr(data, 'text_content', '') or ''))}"
+                )
+            except Exception:
+                pass
         self.viewmodel.link_redakt_to_bubble(redakt_index, bid)
+        self.canvas.clear_current_selection()
         self._refresh_redakt_panel()
+        self._show_status("Detection linked to redakt line", 2500)
 
     def showEvent(self, event):
         """При показе: тёмная полоса заголовка (Windows) в стиле приложения."""
         super().showEvent(event)
+        self._update_redakt_overlay_geometry()
         apply_dark_title_bar(self)
 
     def eventFilter(self, obj, event):
-        """При ресайзе контейнера: оверлей на весь экран, панель редакта — по правому краю."""
-        if obj == self.center_container and event.type() == QEvent.Type.Resize:
-            c = self.center_container
-            self.redakt_overlay.setGeometry(0, 0, c.width(), c.height())
-            self.redakt_overlay.raise_()
-            if self.redakt_panel.isVisible():
-                self._position_redakt_panel()
-            self.redakt_overlay.update()
+        """При ресайзе контейнера или viewport: оверлей на весь экран/область, панель редакта — по правому краю."""
+        if event.type() == QEvent.Type.Resize:
+            if obj == self.center_container:
+                self._update_redakt_overlay_geometry()
+                if self.redakt_panel.isVisible():
+                    self._position_redakt_panel()
+                self.redakt_overlay.repaint()
+            
+            elif hasattr(self, 'canvas') and obj == self.canvas.viewport():
+                # Если меняется размер viewport (скроллбары появились/исчезли) - обновляем позицию панельки
+                self._update_redakt_overlay_geometry()
+                if self.redakt_panel.isVisible():
+                    self._position_redakt_panel()
+                
         return super().eventFilter(obj, event)
     
-    def _on_export_requested(self):
-        """Запрос экспорта в Photoshop"""
-        print("[MainWindow] Export requested")
-        
-        # Собираем данные с canvas БЕЗ передачи Qt-объектов в viewmodel (обход краша 0xC0000409)
+    def _sync_canvas_to_repo(self) -> list[int]:
+        """
+        Synchronize current canvas state to repository.
+        Returns list of synced bubble IDs.
+        """
+        updates = []
+        bubble_ids = []
         try:
-            updates = []
             for item in (getattr(self.canvas, "current_bubbles", None) or []):
                 if hasattr(item, "bubble_data") and item.bubble_data:
                     bd = item.bubble_data
@@ -654,15 +1031,38 @@ class MainWindowRefactored(QMainWindow):
                         d["w"] = int(r.width())
                         d["h"] = int(r.height())
                         updates.append(d)
+                        bubble_ids.append(bd.id)
                     except Exception as e:
-                        print(f"[Export] Skip bubble {bd.id}: {e}")
+                        print(f"[Sync] Skip bubble {bd.id}: {e}")
+            
             if updates:
                 self.viewmodel.sync_from_collected_data(updates)
                 print(f"[MainWindow] Synced {len(updates)} bubbles from canvas")
+                try:
+                    from utils.debug_log import debug_log
+                    preview_ids = bubble_ids[:10]
+                    debug_log(
+                        "MainWindow._sync_canvas_to_repo",
+                        f"synced_count={len(updates)} ids_sample={preview_ids}"
+                    )
+                except Exception:
+                    pass
+                
         except Exception as e:
-            print(f"[MainWindow] Sync failed, using repo: {e}")
+            print(f"[MainWindow] Sync error: {e}")
+            
+        return bubble_ids
+
+    def _on_export_requested(self):
+        """Запрос экспорта в Photoshop"""
+        print("[MainWindow] Export requested")
         
-        self.viewmodel.start_export()
+        # Sync and get IDs
+        bubble_ids = self._sync_canvas_to_repo()
+        
+        # Запуск процесса экспорта
+        # Pass IDs explicitly to ensure we export exactly what we see
+        self.viewmodel.start_export(bubble_ids=bubble_ids)
 
     def _on_form_text_requested(self):
         """Формовка текста под баблы: форма по классу, шейпинг + layout. Подробный дебаг в .cursor/debug.log"""
@@ -670,25 +1070,56 @@ class MainWindowRefactored(QMainWindow):
         if not bubbles:
             show_notification(self, "Info", "No bubbles to form text for", LEVEL_INFO)
             return
+        if self._form_text_worker is not None and self._form_text_worker.isRunning():
+            self._show_status("Form Text is already running", 2500)
+            return
         preset_name = self.top_controls.combo_presets.currentText() or "Default"
-        self._show_status("Form Text: shaping and layout...")
         try:
-            processed, debug_lines = run_form_for_bubbles(
-                list(bubbles),
+            # Prepare bubbles (reset to original/redakt text) to avoid layering
+            self.viewmodel.prepare_bubbles_for_forming(list(bubbles))
+
+            self._form_text_worker = FormTextWorker(
+                [item.bubble_data for item in bubbles if hasattr(item, "bubble_data")],
                 self.preset_manager,
                 preset_name,
                 dpi=72.0,
             )
-            self._show_status(f"Form Text: {processed}/{len(bubbles)} bubbles processed. Debug: .cursor/debug.log", 8000)
-            show_notification(
-                self,
-                "Form Text",
-                f"Processed {processed} of {len(bubbles)} bubbles. Detailed log: .cursor/debug.log",
-                LEVEL_INFO,
-            )
+            self.top_controls.btn_form_text.setEnabled(False)
+            self._show_status("Form Text: shaping and layout...", 0)
+            self._form_text_worker.progress.connect(lambda message: self._show_status(message, 0))
+            self._form_text_worker.finished.connect(self._on_form_text_finished)
+            self._form_text_worker.error.connect(self._on_form_text_error)
+            self._form_text_worker.start()
         except Exception as e:
+            self.top_controls.btn_form_text.setEnabled(True)
+            self._form_text_worker = None
             self._show_status("Form Text failed", 3000)
             show_notification(self, "Form Text Error", str(e), LEVEL_WARNING)
+
+    def _on_form_text_finished(self, processed: int, bubbles: object, debug_lines: object):
+        total = len(bubbles or [])
+        self.top_controls.btn_form_text.setEnabled(True)
+        self._form_text_worker = None
+        self.viewmodel.apply_formed_bubbles(list(bubbles or []))
+        self.canvas.update()
+        self._show_status(
+            f"Form Text: {processed}/{total} bubbles processed. Debug: .cursor/debug.log",
+            8000,
+        )
+        show_notification(
+            self,
+            "Form Text",
+            f"Processed {processed} of {total} bubbles. Detailed log: .cursor/debug.log",
+            LEVEL_INFO,
+        )
+        play_action_sound("form_text_done")
+
+    def _on_form_text_error(self, error_msg: str):
+        self.top_controls.btn_form_text.setEnabled(True)
+        self._form_text_worker = None
+        self._show_status("Form Text failed", 3000)
+        show_notification(self, "Form Text Error", error_msg, LEVEL_WARNING)
+        play_action_sound("form_text_failed")
 
     def _on_center_text_requested(self):
         """Auto-center bubbles based on collision."""
@@ -703,6 +1134,7 @@ class MainWindowRefactored(QMainWindow):
             count = calculate_auto_centering(list(bubbles), self.preset_manager, preset, 72.0)
             self._show_status(f"Centered {count} bubbles.", 3000)
             show_notification(self, "Center Text", f"Calculated centering for {count} bubbles. Ready for export.", LEVEL_INFO)
+            play_action_sound("center_text_done")
             # Should update canvas? The logic changes internal BubbleData, but not visual rect on canvas (because we only override export coords)
             # However, user might expect visual feedback.
             # But currently `auto_centered_coords` is only used in JSX export as per requirement "Priority data for export".
@@ -735,6 +1167,7 @@ class MainWindowRefactored(QMainWindow):
     def _on_language_change_complete(self, lang_code: str):
         """Смена языка завершена"""
         self._show_status(f"Language changed to {lang_code}")
+        play_action_sound("language_changed")
         print(f"[MainWindow] ✓ Language change complete: {lang_code}")
     
     def _on_preset_changed(self, preset: str):
@@ -751,27 +1184,28 @@ class MainWindowRefactored(QMainWindow):
         dlg.presets_saved.connect(self.top_controls.refresh_preset_list)
         dlg.exec()
     
-    def _on_page_prev(self):
-        """Предыдущая страница"""
-        print("[MainWindow] Previous page")
-        self.viewmodel.navigate_prev_page()
-        # Update page label
-        self.top_controls.lbl_ps_page.setText(f"Page {self.viewmodel.current_page}")
-        # Очистить canvas при переключении страницы
-        self.canvas.clear_canvas()
-        # Обновить статус Photoshop файла
-        self._update_ps_status()
     
-    def _on_page_next(self):
-        """Следующая страница"""
-        print("[MainWindow] Next page")
-        self.viewmodel.navigate_next_page()
-        # Update page label
-        self.top_controls.lbl_ps_page.setText(f"Page {self.viewmodel.current_page}")
-        # Очистить canvas при переключении страницы
-        self.canvas.clear_canvas()
-        # Обновить статус Photoshop файла
-        self._update_ps_status()
+    def _on_tab_activated(self, doc_id: int):
+        """Tab clicked - activate document in Photoshop."""
+        print(f"[MainWindow] Tab clicked: doc_id={doc_id}")
+        self.viewmodel.activate_document(doc_id)
+        
+    def _on_documents_changed(self, documents: list):
+        """Update tabs when document list changes."""
+        active_id = self.viewmodel.active_document_id
+        self.tab_bar.update_documents(documents, active_id)
+        
+    def _on_active_document_changed(self, doc_id_str: str):
+        """Update active tab when active document changes."""
+        try:
+            doc_id = int(doc_id_str) if doc_id_str else None
+            self.tab_bar.update_documents(self.viewmodel.ps_documents, doc_id)
+            
+            # Update status bar with file name
+
+                
+        except ValueError:
+             pass
     
     # ========================================
     # VIEWMODEL CALLBACKS
@@ -780,32 +1214,94 @@ class MainWindowRefactored(QMainWindow):
     def _on_scan_started(self):
         """ViewModel уведомил о начале сканирования"""
         self.top_controls.set_scan_enabled(False)
+        self.top_controls.set_scan_folder_enabled(False)
         self._scan_pulse.start()
         self._show_status("Scanning...")
-    
+
     def _on_scan_finished(self, bubbles):
         """ViewModel уведомил о завершении сканирования"""
         self._scan_pulse.stop()
         self.top_controls.set_scan_enabled(True)
+        self.top_controls.set_scan_folder_enabled(True)
         self._show_status(f"Scan complete: {len(bubbles)} bubbles found")
-        
+
         # Обновить canvas с изображением и bubbles
         image_path = self.viewmodel._current_image_path
-        self.canvas.set_bubbles(bubbles, image_path)
-        
-        # Обновить статус Photoshop файла
-        self._update_ps_status()
+        if self.viewmodel.app_mode == AppMode.PSD_FOLDER:
+            # В PSD Folder Mode не перезагружаем изображение — оно уже загружено.
+            # Используем хирургическое обновление (sync_bubbles) через set_bubbles.
+            self.canvas.set_bubbles(bubbles)
+        else:
+            self.canvas.set_bubbles(bubbles, image_path)
+            self._update_ps_status()
+
+        self._update_info_label()
         play_action_sound("scan_done")
 
     def _on_export_finished(self, count: int):
         """Экспорт в PS завершён — звуковая обратная связь"""
+        self._show_status(f"Export complete: {count} bubbles", 5000)
         play_action_sound("export_done")
 
     def _on_bubbles_changed(self, bubbles):
         """ViewModel уведомил об изменении bubbles (OCR удалил недействительные и т.п.)"""
-        image_path = self.viewmodel._current_image_path
-        if image_path and bubbles is not None:
-            self.canvas.set_bubbles(bubbles, image_path)
+        if bubbles is None:
+            return
+
+        # Логируем вход в обработчик изменения баблов, чтобы отследить возможные падения
+        file_debug_log = None
+        try:
+            from utils.debug_log import debug_log as file_debug_log
+        except Exception:
+            pass
+        if file_debug_log is not None:
+            try:
+                file_debug_log(
+                    "MainWindow._on_bubbles_changed",
+                    f"entry count={len(bubbles)} mode={self.viewmodel.app_mode.name}"
+                )
+            except Exception:
+                pass
+
+        if self.viewmodel.app_mode == AppMode.PSD_FOLDER:
+            # В PSD Folder режиме объединённый PNG огромный — перезагружать его при каждом
+            # изменении баблов (например, привязка строки редакта) нельзя: scene.clear()
+            # занимает секунды, сбрасывает selected_bubble и сбивает пользователя.
+            prev_selected_id = (
+                self.canvas.selected_bubble.bubble_data.id
+                if getattr(self.canvas, 'selected_bubble', None) and hasattr(self.canvas.selected_bubble, 'bubble_data')
+                else None
+            )
+            # ВАЖНО (Fix 0xC0000005): Используем хирургическое обновление вместо clear_bubbles_only.
+            self.canvas.set_bubbles(bubbles)
+            
+            # Восстановить выделение после перерисовки
+            if prev_selected_id is not None:
+                for item in self.canvas.current_bubbles:
+                    if hasattr(item, 'bubble_data') and item.bubble_data.id == prev_selected_id:
+                        self.canvas.selected_bubble = item
+                        # Если инструмент Edit, вернуть режим редактирования с ручками, иначе просто выделение
+                        if getattr(self.canvas, 'current_tool', None) == 2: # ToolMode.EDIT = 2
+                            item.set_editing(True)
+                        item.setSelected(True)
+                        break
+        else:
+            image_path = self.viewmodel._current_image_path
+            if image_path:
+                if getattr(self.canvas, "current_image_path", None) == image_path and self.canvas.image_item is not None:
+                    self.canvas.set_bubbles(bubbles)
+                else:
+                    self.canvas.set_bubbles(bubbles, image_path)
+
+        if file_debug_log is not None:
+            try:
+                file_debug_log(
+                    "MainWindow._on_bubbles_changed",
+                    f"exit count={len(bubbles)} mode={self.viewmodel.app_mode.name}"
+                )
+            except Exception:
+                pass
+        self._update_info_label()
     
     def _on_scan_error(self, error_msg: str):
         """ViewModel уведомил об ошибке сканирования"""
@@ -815,41 +1311,47 @@ class MainWindowRefactored(QMainWindow):
     
     def _on_error_occurred(self, error_msg: str):
         """ViewModel уведомил об общей ошибке"""
+        self._show_status(error_msg, 5000)
         show_notification(self, "Error", error_msg, LEVEL_WARNING)
     
     def _update_ps_status(self):
-        """Обновить отображение статуса Photoshop"""
-        try:
-            # Получить Photoshop bridge из DI контейнера
-            from core.interfaces import IPhotoshopBridge
-            ps_bridge = self.container.resolve(IPhotoshopBridge)
-            # StatusBarWidget сам разрулит состояния (подключен / нет файла / ошибка)
-            self.status_bar_widget.update_from_ps(ps_bridge)
-        except Exception as e:
-            # В случае ошибки показываем состояние ошибки
-            print(f"[MainWindow] Failed to update PS status: {e}")
-            self.status_bar_widget.set_error()
+        """Обновить информационную метку после сканирования в PS-режиме."""
+        self._update_info_label()
 
-    def _sync_ps_page_from_bridge(self):
+    def _update_info_label(self):
         """
-        Синхронизирует Label Page N и статусбар с фактическим активным документом Photoshop.
-        Вызывается один раз при старте и может вызываться повторно по требованию.
+        Обновить постоянный виджет статуса (справа снизу):
+          <кол-во детекций> detections  |  <W>×<H> px
+        Вызывается после загрузки изображения, скана и изменения баблов.
         """
         try:
-            from core.interfaces import IPhotoshopBridge
-            ps_bridge = self.container.resolve(IPhotoshopBridge)
-            if ps_bridge and hasattr(ps_bridge, "get_document_count"):
-                doc_count = ps_bridge.get_document_count()
-                if doc_count > 0 and hasattr(ps_bridge, "get_active_document_index"):
-                    idx = ps_bridge.get_active_document_index() or 1
-                    # Обновляем ViewModel и UI
-                    self.viewmodel.current_page = idx
-                    if hasattr(self.top_controls, "lbl_ps_page"):
-                        self.top_controls.lbl_ps_page.setText(f"Page {idx}")
-            # Всегда обновляем статусбар
-            self._update_ps_status()
+            # Кол-во баблов из репозитория
+            bubble_count = self.viewmodel.bubble_count
+
+            # Размер текущего изображения
+            img_path = getattr(self.viewmodel, "_current_image_path", None)
+            size_str = ""
+            if img_path:
+                # Размер уже известен канвасу без повторного открытия файла
+                scene_rect = self.canvas.scene.sceneRect()
+                if scene_rect.width() > 0 and scene_rect.height() > 0:
+                    w = int(scene_rect.width())
+                    h = int(scene_rect.height())
+                    size_str = f"{w:,} × {h:,} px".replace(",", " ")
+
+            # Собрать строку
+            parts = []
+            if bubble_count > 0 or img_path:
+                parts.append(
+                    f"{bubble_count} {'detection' if bubble_count == 1 else 'detections'}"
+                )
+            if size_str:
+                parts.append(size_str)
+
+            self._info_label.setText("  |  ".join(parts) if parts else "")
         except Exception as e:
-            print(f"[MainWindow] Failed to sync PS page from bridge: {e}")
+            print(f"[MainWindow] _update_info_label error: {e}")
+
     
     def _show_status(self, message: str, timeout: int = 3000):
         """Показать сообщение в статус баре"""

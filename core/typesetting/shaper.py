@@ -49,6 +49,8 @@ class Atom:
     hyphen_break_points: List[Tuple[int, float]] = field(default_factory=list)
     # Visual bounds relative to baseline: (ascender (positive up), descender (negative down))
     vertical_extents: Optional[Tuple[float, float]] = None
+    # For metric centering: (asc_px, desc_px) of this specific atom
+    metrics: Optional[Tuple[float, float]] = None
 
 
 def _get_units_per_em(font_path: str) -> int:
@@ -62,9 +64,6 @@ def _get_units_per_em(font_path: str) -> int:
 def _scale_from_pt_to_fu(font_size_pt: float, units_per_em: int, dpi: float = 96.0) -> float:
     """
     Scale factor: 1 font unit = scale pixels (at given DPI).
-    font_size_pt at 72 dpi gives size in points; at 96 dpi:
-    size_px = font_size_pt * (96/72) = font_size_pt * 4/3.
-    em_px = size_px (for 1em). So 1 fu = (font_size_pt * 96/72) / units_per_em.
     """
     em_px = font_size_pt * (dpi / 72.0)
     return em_px / float(units_per_em)
@@ -73,40 +72,22 @@ def _scale_from_pt_to_fu(font_size_pt: float, units_per_em: int, dpi: float = 96
 def _preprocess_text(text: str, style: TypesetTextStyle) -> str:
     """Apply All Caps and Small Caps to raw text (before shaping)."""
     if style.all_caps:
-        # Use Unicode full case mapping (correct for all scripts)
         text = text.upper()
-    if style.small_caps:
-        # Small caps: we don't change text here; we'll use a smaller scale for lowercase
-        # when shaping, or substitute. So no text change for small_caps at preprocess;
-        # handled in shaper by scaling advances for lowercase.
-        pass
     return text
 
 
 def _build_hb_features(style: TypesetTextStyle) -> dict:
     """Build HarfBuzz feature dict: liga, calt, kern from style flags."""
     features = {}
-    if style.standard_ligatures:
-        features["liga"] = 1
-    else:
-        features["liga"] = 0
-    if style.contextual_alternates:
-        features["calt"] = 1
-    else:
-        features["calt"] = 0
-    if style.kerning:
-        features["kern"] = 1
-    else:
-        features["kern"] = 0
+    features["liga"] = 1 if style.standard_ligatures else 0
+    features["calt"] = 1 if style.contextual_alternates else 0
+    features["kern"] = 1 if style.kerning else 0
     return features
 
 
 class AdvancedTextShaper:
     """
     Shapes text with HarfBuzz; applies tracking and horizontal scale manually.
-    Produces a list of Atoms (glyph clusters) with precise widths for the
-    layout engine. Small caps: lowercase letters use a scaled-down advance
-    (synthesized as ~70–80% of cap height / x-height).
     """
 
     def __init__(self, font_path: str, style: TypesetTextStyle, dpi: float = 96.0):
@@ -119,16 +100,14 @@ class AdvancedTextShaper:
         self._scale_fu_to_px = _scale_from_pt_to_fu(
             style.font_size_pt, self._units_per_em, dpi
         )
-        # Small caps scale: advance multiplier for lowercase (synthesized)
-        self._small_caps_scale = 0.75  # ~x-height / cap height
+        self._small_caps_scale = 0.75
+        self.cap_height_px = 0.0
 
     def _create_hb_font(self, font_size_pt: Optional[float] = None) -> Any:
-        """Create HarfBuzz blob/face/font. Optionally use a different size for small-caps run."""
         size = font_size_pt if font_size_pt is not None else self.style.font_size_pt
         blob = hb.Blob.from_file_path(self.font_path)
         face = hb.Face(blob)
         font = hb.Font(face)
-        # Keep HarfBuzz in font units; we convert to px manually for full control.
         scale_fu_to_px = _scale_from_pt_to_fu(size, self._units_per_em, self.dpi)
         return font, scale_fu_to_px
 
@@ -139,10 +118,6 @@ class AdvancedTextShaper:
         scale_fu_to_px: float,
         start_char_offset: int,
     ) -> List[Atom]:
-        """
-        Shape a single run of text and return atoms (one per cluster).
-        Advance = (HB x_advance * scale_fu_to_px * horizontal_scale/100) + tracking_px per glyph.
-        """
         buf = hb.Buffer()
         buf.add_str(text)
         buf.guess_segment_properties()
@@ -151,7 +126,6 @@ class AdvancedTextShaper:
         infos = buf.glyph_infos
         positions = buf.glyph_positions
 
-        # Tracking in px: 1/1000 em → tracking_em = style.tracking/1000, tracking_px = tracking_em * em_px
         em_px = self.style.font_size_pt * (self.dpi / 72.0)
         tracking_px = (self.style.tracking / 1000.0) * em_px
         h_scale = self.style.horizontal_scale / 100.0
@@ -162,7 +136,6 @@ class AdvancedTextShaper:
             info = infos[i]
             pos = positions[i]
             cluster = info.cluster
-            # Collect all glyphs in this cluster (cluster id is same for tied glyphs)
             glyphs_in_cluster: List[Tuple[int, int, int, int]] = []
             j = i
             cluster_advance_fu = 0
@@ -174,12 +147,8 @@ class AdvancedTextShaper:
                     p.x_offset, p.y_offset, p.x_advance
                 ))
                 j += 1
-            # Convert to px: (advance_fu * scale_fu_to_px * h_scale) + (num_glyphs * tracking_px)
-            # Tracking is typically applied per character; we have one cluster which may be one char.
             num_glyphs = len(glyphs_in_cluster)
-            advance_fu = cluster_advance_fu
-            advance_px = (advance_fu * scale_fu_to_px * h_scale) + (num_glyphs * tracking_px)
-            # Build GlyphInAtom list (offsets/advances in px)
+            advance_px = (cluster_advance_fu * scale_fu_to_px * h_scale) + (num_glyphs * tracking_px)
             glyph_atoms = []
             for gid, x_off, y_off, x_adv in glyphs_in_cluster:
                 x_adv_px = (x_adv * scale_fu_to_px * h_scale) + tracking_px
@@ -191,9 +160,7 @@ class AdvancedTextShaper:
                 ))
             next_cluster_start = infos[j].cluster if j < len(infos) else len(text)
             end_idx = start_char_offset + next_cluster_start
-            is_space = False
-            if cluster < len(text):
-                is_space = text[cluster] in " \t\n"
+            is_space = cluster < len(text) and text[cluster] in " \t\n"
             atoms.append(Atom(
                 advance_px=advance_px,
                 glyphs=glyph_atoms,
@@ -206,9 +173,12 @@ class AdvancedTextShaper:
 
     def shape_to_atoms(self, text: str, calc_tight_bounds: bool = False) -> Tuple[List[Atom], str, float, float]:
         """
-        Preprocess text, then shape into atoms. Small caps: lowercase letters
-        Returns (atoms, preprocessed_text, ascender_px, descender_px).
+        Shapes text and returns (atoms, preprocessed_text, ascender_px, descender_px).
+        Also populates self.cap_height_px.
         """
+        if not isinstance(text, str):
+            text = str(text)
+            
         text = _preprocess_text(text, self.style)
         if not text.strip():
             return [], text, 0.0, 0.0
@@ -216,162 +186,81 @@ class AdvancedTextShaper:
         font, scale_fu_to_px = self._create_hb_font()
         atoms = self._shape_run(text, font, scale_fu_to_px, 0)
         
-        # Calculate Vertical Metrics (Ascender/Descender in px)
-        # We need FreeType face for this
         ascender_px = 0.0
         descender_px = 0.0
+        
         if freetype:
              try:
                  face = freetype.Face(self.font_path)
-                 # FreeType units are font units. Scale them same way.
-                 # 1 fu = scale_fu_to_px pixels.
                  ascender_px = face.ascender * scale_fu_to_px
                  descender_px = face.descender * scale_fu_to_px
                  
+                 # CapHeight extraction - using fractional points (size*64) and target DPI
+                 face.set_char_size(int(self.style.font_size_pt * 64), 0, int(self.dpi), int(self.dpi))
+                 face.load_char('H')
+                 self.cap_height_px = face.glyph.metrics.height >> 6
+                 if self.cap_height_px == 0:
+                     # Fallback to a ratio of the ascender if CapHeight is not directly readable
+                     self.cap_height_px = ascender_px * 0.72
+                 
                  if calc_tight_bounds:
-                     # Calculate tight visual bounds based on actual glyphs
-                     # Initialize with "inverted" extremas
-                     tight_asc = -1.0
-                     tight_desc = 1.0
+                     glyph_metrics_cache = {}
+                     tight_asc = -10000.0
+                     tight_desc = 10000.0
                      has_tight = False
 
-                     # Also populate per-atom metrics
-                     # We need to map glyphs to atoms.
-                     # Ideally we iterate atoms.
-                     
-                     # Pre-load all glyph metrics for this text
-                     glyph_metrics_cache = {}
-                     
                      for atom in atoms:
                          atom_max_asc = -10000.0
                          atom_min_desc = 10000.0
                          atom_has_metrics = False
                          
                          for g in atom.glyphs:
-                             gid = g.glyph_id
-                             if gid not in glyph_metrics_cache:
-                                 try:
-                                     # Load by Glyph Index, NO_SCALE (returns font units)
-                                     face.load_glyph(gid, freetype.FT_LOAD_NO_SCALE)
-                                     m = face.glyph.metrics
-                                     top = m.horiBearingY
-                                     bottom = m.horiBearingY - m.height
-                                     glyph_metrics_cache[gid] = (top, bottom)
-                                 except Exception:
-                                     glyph_metrics_cache[gid] = (0, 0)
+                             if g.glyph_id not in glyph_metrics_cache:
+                                 face.load_glyph(g.glyph_id)
+                                 asc = face.glyph.metrics.horiBearingY >> 6
+                                 desc = (face.glyph.metrics.horiBearingY - face.glyph.metrics.height) >> 6
+                                 glyph_metrics_cache[g.glyph_id] = (asc, desc)
                              
-                             top, bottom = glyph_metrics_cache[gid]
+                             asc_px, desc_px_raw = glyph_metrics_cache[g.glyph_id]
+                             asc_px += g.y_offset
+                             desc_px_raw += g.y_offset
                              
                              if not atom_has_metrics:
-                                 atom_max_asc = top
-                                 atom_min_desc = bottom
+                                 atom_max_asc = asc_px
+                                 atom_min_desc = desc_px_raw
                                  atom_has_metrics = True
                              else:
-                                 if top > atom_max_asc: atom_max_asc = top
-                                 if bottom < atom_min_desc: atom_min_desc = bottom
+                                 atom_max_asc = max(atom_max_asc, asc_px)
+                                 atom_min_desc = min(atom_min_desc, desc_px_raw)
                          
                          if atom_has_metrics:
-                               # Scale to px
-                               a_asc_px = atom_max_asc * scale_fu_to_px
-                               a_desc_px = atom_min_desc * scale_fu_to_px
-                               atom.vertical_extents = (a_asc_px, a_desc_px)
-                               
-                               # Update global tight bounds
-                               if not has_tight:
-                                   tight_asc = atom_max_asc
-                                   tight_desc = atom_min_desc
-                                   has_tight = True
-                               else:
-                                   if atom_max_asc > tight_asc: tight_asc = atom_max_asc
-                                   if atom_min_desc < tight_desc: tight_desc = atom_min_desc
-                     
+                             atom.metrics = (atom_max_asc, atom_min_desc)
+                             tight_asc = max(tight_asc, atom_max_asc)
+                             tight_desc = min(tight_desc, atom_min_desc)
+                             has_tight = True
+
                      if has_tight:
-                         ascender_px = tight_asc * scale_fu_to_px
-                         descender_px = tight_desc * scale_fu_to_px
-                     
-             except Exception:
-                 pass
-                 
+                         ascender_px = tight_asc
+                         descender_px = tight_desc
+
+             except Exception as e:
+                 print(f"[Shaper] Error getting metrics: {e}")
+
+        # Small caps handling
         if self.style.small_caps:
             for a in atoms:
-                if a.start_idx < len(text):
-                    c = text[a.start_idx]
-                    if c.isalpha() and c.islower():
-                        a.advance_px *= self._small_caps_scale
-                        for g in a.glyphs:
-                            g.x_advance *= self._small_caps_scale
-                            g.x_offset *= self._small_caps_scale
-                            g.y_offset *= self._small_caps_scale
-                            g.x_offset *= self._small_caps_scale
-                            g.y_offset *= self._small_caps_scale
-                            
+                if a.start_idx < len(text) and text[a.start_idx].islower():
+                    a.advance_px *= self._small_caps_scale
+                    for g in a.glyphs:
+                        g.x_advance *= self._small_caps_scale
+                        g.x_offset *= self._small_caps_scale
+                        g.y_offset *= self._small_caps_scale
+                                 
         return atoms, text, ascender_px, descender_px
-    
+
     def get_font_metrics(self) -> Tuple[float, float]:
-        """
-        Returns (ascender_px, descender_px) based on font metrics (OS/2 sTypoAscender),
-        SCALED to current font size/DPI.
-        This corresponds to the vertical metrics used by layout engines (and Photoshop)
-        for line positioning.
-        """
-        asc_px = 0.0
-        desc_px = 0.0
-        
-        # Try fontTools first (most accurate access to OS/2)
-        try:
-            from fontTools.ttLib import TTFont
-            # ignoreDecompileErrors is the correct argument
-            tt = TTFont(self.font_path, fontNumber=0, ignoreDecompileErrors=True)
-            
-            # Get UPM
-            upm = 1000
-            if 'head' in tt:
-                upm = tt['head'].unitsPerEm
-            
-            # self.style has font_size_pt
-            # AdvancedTextShaper has self.dpi
-            f_size = self.style.font_size_pt
-            
-            px_per_em = f_size * (self.dpi / 72.0)
-            scale = px_per_em / upm
-            
-            # Prioritize hhea.ascent because analysis shows PS uses it (~22.44) 
-            # for this font, despite Windows conventions.
-            if 'hhea' in tt:
-                hhea = tt['hhea']
-                asc_px = hhea.ascent * scale
-                desc_px = hhea.descent * scale
-                return (asc_px, desc_px)
-
-            if 'OS/2' in tt:
-                os2 = tt['OS/2']
-                # Check fsSelection bit 7 (USE_TYPO_METRICS)
-                use_typo_metrics = (os2.fsSelection & 128) != 0
-                
-                if use_typo_metrics:
-                     asc_px = os2.sTypoAscender * scale
-                     desc_px = os2.sTypoDescender * scale
-                else:
-                     if os2.usWinAscent > 0:
-                         asc_px = os2.usWinAscent * scale
-                         desc_px = -os2.usWinDescent * scale 
-                     else:
-                         asc_px = os2.sTypoAscender * scale
-                         desc_px = os2.sTypoDescender * scale
-                         
-                return (asc_px, desc_px)
-                
-        except Exception as e:
-            print(f"[Shaper] FontTools error: {e}")
-            pass
-
-        # Fallback to freetype
-        if freetype:
-             try:
-                 face = freetype.Face(self.font_path)
-                 # face.ascender is usually hhea ascent
-                 # face.ascender is in font units
-                 return (face.ascender * self._scale_fu_to_px, face.descender * self._scale_fu_to_px)
-             except Exception:
-                 return (0.0, 0.0)
-        return (0.0, 0.0)
+        """Returns (ascender_px, descender_px) based on font metrics."""
+        face = freetype.Face(self.font_path)
+        asc = face.ascender * self._scale_fu_to_px
+        desc = face.descender * self._scale_fu_to_px
+        return asc, desc

@@ -4,12 +4,16 @@
 Для дальнейшего обучения/дообучения модели YOLO
 """
 
+import copy
 import os
-import cv2
-import numpy as np
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Tuple, Optional
+
+import cv2
+import numpy as np
+
 from utils.types_struct import BubbleData
 
 
@@ -27,6 +31,7 @@ class DatasetSaver:
         """
         self.base_path = Path(base_path)
         self.base_path.mkdir(exist_ok=True)
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dataset_updates")
     
     def get_today_folder(self) -> Path:
         """Возвращает путь к папке текущего дня в формате YYYY-MM-DD_train"""
@@ -53,17 +58,19 @@ class DatasetSaver:
         bubble_cx = bubble.x + bubble.w // 2
         bubble_cy = bubble.y + bubble.h // 2
         
-        # Центр кропа совпадает с центром детекции
-        crop_x1 = bubble_cx - self.CROP_SIZE // 2
-        crop_y1 = bubble_cy - self.CROP_SIZE // 2
+        # Центр кропа (используем int для стабильного размера 1280x1280)
+        crop_x1 = int(bubble_cx) - self.CROP_SIZE // 2
+        crop_y1 = int(bubble_cy) - self.CROP_SIZE // 2
         crop_x2 = crop_x1 + self.CROP_SIZE
         crop_y2 = crop_y1 + self.CROP_SIZE
+
         
-        # Паддинг если кроп выходит за границы изображения
-        pad_left = max(0, -crop_x1)
-        pad_top = max(0, -crop_y1)
-        pad_right = max(0, crop_x2 - img_w)
-        pad_bottom = max(0, crop_y2 - img_h)
+        # Паддинг если кроп выходит за границы изображения (кастуем в int для OpenCV)
+        pad_left = int(max(0, -crop_x1))
+        pad_top = int(max(0, -crop_y1))
+        pad_right = int(max(0, crop_x2 - img_w))
+        pad_bottom = int(max(0, crop_y2 - img_h))
+
         
         # Корректируем координаты кропа
         crop_x1 = max(0, crop_x1)
@@ -71,8 +78,10 @@ class DatasetSaver:
         crop_x2 = min(img_w, crop_x2)
         crop_y2 = min(img_h, crop_y2)
         
-        # Вырезаем
-        crop = image[crop_y1:crop_y2, crop_x1:crop_x2].copy()
+        # Вырезаем (кастуем в int для слайсинга numpy)
+        ix1, iy1, ix2, iy2 = int(crop_x1), int(crop_y1), int(crop_x2), int(crop_y2)
+        crop = image[iy1:iy2, ix1:ix2].copy()
+
         
         # Добавляем паддинг если нужно
         if pad_left > 0 or pad_top > 0 or pad_right > 0 or pad_bottom > 0:
@@ -137,10 +146,21 @@ class DatasetSaver:
             with open(txt_path, 'w', encoding='utf-8') as f:
                 f.write(f"{bubble.class_id} {center_x_norm:.6f} {center_y_norm:.6f} {width_norm:.6f} {height_norm:.6f}\n")
             
+            # Консоль + файл-лог, чтобы видеть порядок операций при падениях
             print(f"[DatasetSaver] Saved deleted detection: {base_name}.jpg")
             print(f"[DatasetSaver]   Class: {bubble.class_name} (ID: {bubble.class_id})")
             print(f"[DatasetSaver]   Original: {original_filename}")
             print(f"[DatasetSaver]   Reason: {reason}")
+            try:
+                from utils.debug_log import debug_log
+                debug_log(
+                    "DatasetSaver",
+                    f"saved base_name={base_name}.jpg class={bubble.class_name}({bubble.class_id}) "
+                    f"orig={original_filename} reason={reason} "
+                    f"bbox=({bubble.x},{bubble.y},{bubble.w},{bubble.h})"
+                )
+            except Exception:
+                pass
             
             return True
             
@@ -149,6 +169,56 @@ class DatasetSaver:
             import traceback
             traceback.print_exc()
             return False
+
+    def save_detection_from_path(
+        self,
+        image_path: str,
+        bubble: BubbleData,
+        original_filename: str,
+        reason: str = "deleted",
+    ) -> bool:
+        """Загрузить исходное изображение с диска и сохранить detection в dataset_updates."""
+        if not image_path or not os.path.exists(image_path):
+            return False
+        full_img = cv2.imread(image_path)
+        if full_img is None:
+            return False
+        return self.save_detection(full_img, bubble, original_filename, reason=reason)
+
+    def save_detection_async(
+        self,
+        image: np.ndarray,
+        bubble: BubbleData,
+        original_filename: str,
+        reason: str = "deleted",
+    ) -> Future:
+        """Сохранить detection в фоне, не блокируя UI."""
+        image_copy = image.copy()
+        bubble_copy = copy.deepcopy(bubble)
+        return self._executor.submit(
+            self.save_detection,
+            image_copy,
+            bubble_copy,
+            original_filename,
+            reason,
+        )
+
+    def save_detection_from_path_async(
+        self,
+        image_path: str,
+        bubble: BubbleData,
+        original_filename: str,
+        reason: str = "deleted",
+    ) -> Future:
+        """Загрузить изображение и сохранить detection в фоне, не блокируя UI."""
+        bubble_copy = copy.deepcopy(bubble)
+        return self._executor.submit(
+            self.save_detection_from_path,
+            str(image_path),
+            bubble_copy,
+            original_filename,
+            reason,
+        )
     
     def save_conflict_rejected(self,
                                image: np.ndarray,

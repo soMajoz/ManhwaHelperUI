@@ -19,6 +19,9 @@ class RedaktManager:
         if last_used_index >= 0:
             for j in range(0, last_used_index + 1):
                 self.lines[j]['passed'] = True
+                # Clear session-specific matching state to avoid ID overlap with new bubbles on next page
+                self.lines[j]['used'] = False
+                self.lines[j]['matched_bubble_id'] = None
 
     def _empty_line_dict(self, text: str = ""):
         return {

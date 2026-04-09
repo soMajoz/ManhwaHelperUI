@@ -112,11 +112,11 @@ def test_shaper():
         
         # Тест shaping
         text = "Hello World! Привет мир!"
-        atoms, preprocessed = shaper.shape_to_atoms(text)
+        atoms, preprocessed, _, _ = shaper.shape_to_atoms(text)
         print(f"[OK] Shaped '{text}' -> {len(atoms)} atoms")
         
         for i, atom in enumerate(atoms[:5]):
-            print(f"  Atom {i}: width={atom.advance_width:.1f}")
+            print(f"  Atom {i}: width={atom.advance_px:.1f}")
         
     except (RuntimeError, ImportError) as e:
         if "freetype-py" in str(e):
@@ -161,7 +161,7 @@ def test_layout():
         shaper = AdvancedTextShaper(font_path, style, dpi=72.0)
         
         text = "Это тестовый текст для проверки layout!"
-        atoms, preprocessed = shaper.shape_to_atoms(text)
+        atoms, preprocessed, _, _ = shaper.shape_to_atoms(text)
         print(f"Shaped: {len(atoms)} atoms")
         
         typesetter = ShapeTypesetter(poly, style, dpi=72.0)

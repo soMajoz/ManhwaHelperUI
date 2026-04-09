@@ -69,6 +69,18 @@ class PhotoshopClientAdapter(IPhotoshopBridge):
         Не является частью IPhotoshopBridge, но доступен для более точной навигации.
         """
         return self._connection.get_active_document_index()
+        
+    def get_open_documents(self) -> list[dict]:
+        """Получить список открытых документов"""
+        return self._connection.get_open_documents()
+        
+    def get_active_document(self) -> Optional[dict]:
+        """Получить активный документ"""
+        return self._connection.get_active_document()
+        
+    def activate_document_by_id(self, doc_id: int) -> bool:
+        """Активировать документ по ID"""
+        return self._connection.activate_document_by_id(doc_id)
     
     # === IMAGE CAPTURE ===
     
@@ -83,6 +95,16 @@ class PhotoshopClientAdapter(IPhotoshopBridge):
         if not result:
             raise PhotoshopException("Failed to save screenshot")
         return result
+
+    def get_active_document_preview(self, max_size: int = 800) -> Optional[str]:
+        """
+        Получить быстрый превью активного документа (путь к временному файлу).
+        """
+        if not self.is_connected():
+            if not self.connect():
+                return None
+        
+        return self._screenshot_service.get_active_document_preview(max_size)
     
     # === TEXT LAYER CREATION ===
     

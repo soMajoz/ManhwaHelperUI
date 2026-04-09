@@ -1,4 +1,6 @@
 {
   "thought_color_priority": true,
-  "redakt_erase_modifier": "Shift"
+  "filter_logos": true,
+  "redakt_erase_modifier": "Alt",
+  "export_psd_debug_txt": true
 }

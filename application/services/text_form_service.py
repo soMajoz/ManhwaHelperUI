@@ -26,6 +26,7 @@ DEBUG_LOG_PATH = os.path.join(
 DENSITY_OVAL = 0.25   # Slightly looser for perfect oval match
 DENSITY_RECT = 0.40   # Tighter for box fills
 DENSITY_DEFAULT = 0.25
+SQUARE_ESTIMATE_MIN_CHARS = 36  # Prevent short square captions from inflating too aggressively
 
 # Отступ при авто-центрировании (Collision Padding)
 AUTO_CENTER_PADDING = 4.0
@@ -213,11 +214,12 @@ def _try_layout_at_size(
                 # No margin for background/system fills
                 margin_px = 0.0
             elif shape_class == "square":
-                # 10% margin for square
+                # Square captions want a safer inner box than generic rectangles.
+                # This nudges borderline 2-line cases toward calmer breaks and smaller sizes.
                 # Estimate width from poly bounds
                 minx, miny, maxx, maxy = poly.bounds
                 width = maxx - minx
-                margin_px = width * 0.10
+                margin_px = width * 0.14
             else:
                  # Standard 1 em margin
                  margin_px = em_px
@@ -469,6 +471,8 @@ def _estimate_font_size(poly: Any, text: str, dpi: float, shape_class: str = "sp
             # ORIGINAL density formula: divisor = 0.5 * N / density
             if shape_class in ("box", "frame", "rectangle", "square"):
                 density = DENSITY_RECT  # 0.40 — rectangles fill space more efficiently
+                if shape_class == "square":
+                    char_count = max(char_count, SQUARE_ESTIMATE_MIN_CHARS)
             else:
                 density = DENSITY_OVAL  # 0.25 — oval/speech bubbles
             divisor = 0.5 * char_count / density
@@ -523,7 +527,9 @@ def _fit_text_to_bubble(
 
     if shape_class in ("background", "speech_background", "system"):
         selection_mode = "content_first"
-    elif shape_class in ("square", "rectangle", "box", "screams"):
+    elif shape_class == "square":
+        selection_mode = "square"
+    elif shape_class in ("rectangle", "box", "screams"):
         selection_mode = "balanced"
     else:
         selection_mode = "shape_first"
@@ -550,6 +556,10 @@ def _fit_text_to_bubble(
                 quality_margin = 9000.0
                 size_margin = 0.5
                 min_size_ratio_for_quality_win = 0.78
+            elif selection_mode == "square":
+                quality_margin = 3200.0
+                size_margin = 0.6
+                min_size_ratio_for_quality_win = 0.80
             elif selection_mode == "balanced":
                 quality_margin = 5000.0
                 size_margin = 0.8

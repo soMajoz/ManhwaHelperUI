@@ -17,6 +17,11 @@ import atexit
 # Если ultralytics используется в проекте, он должен быть импортирован РАНЬШЕ,
 # чем paddleocr, иначе будет ошибка shm.dll.
 # from ultralytics import YOLO
+try:
+    from core.text_detector import YoloTextDetector
+except ImportError:
+    print("[OCR] YoloTextDetector import failed")
+    YoloTextDetector = None
 
 print("[OCR] Loading libraries (Step 1/3: EasyOCR)...", flush=True)
 try:
@@ -61,7 +66,7 @@ DEBUG_PADDLEOCR = os.environ.get("DEBUG_PADDLEOCR", "1") == "1"
 
 
 class OCRHandler:
-    def __init__(self, lang='korean', use_gpu=True):
+    def __init__(self, lang='korean', use_gpu=True, use_custom_detector=True):
         print(f"[OCR] Initializing OCRHandler (lang={lang}, gpu={use_gpu})...", flush=True)
         self.use_gpu = use_gpu
         self.current_lang = lang
@@ -98,6 +103,18 @@ class OCRHandler:
                 traceback.print_exc()
                 if DEBUG_PADDLEOCR:
                     print(f"[OCR][DEBUG] PaddleOCR init FAILED, OCR will use EasyOCR/heuristic fallback", flush=True)
+
+        # --- Custom Detector (YOLO) ---
+        self.use_custom_detector = use_custom_detector
+        self.custom_detector = None
+        if self.use_custom_detector and YoloTextDetector:
+            try:
+                print(f"[OCR] Initializing Custom YoloTextDetector (refiner='algo')...", flush=True)
+                self.custom_detector = YoloTextDetector(use_gpu=use_gpu, refiner_type='algo')
+                print(f"[OCR] Custom YoloTextDetector init OK", flush=True)
+            except Exception as e:
+                print(f"[OCR] Custom Detector Init Error: {e}", flush=True)
+                self.custom_detector = None
 
         # --- 2. EasyOCR ---
         self.easyocr_reader = None
@@ -209,6 +226,176 @@ class OCRHandler:
             print(f"[OCR][DEBUG] detect_text: input shape=({h},{w}), dtype={img_array.dtype}, "
                   f"min={float(img_array.min())}, max={float(img_array.max())}, "
                   f"paddle_model={self.paddle_model is not None}", flush=True)
+
+        # Debug: Save input crop (Full Bubble)
+        if DEBUG_PADDLEOCR and self.debug_dir:
+            try:
+                cv2.imwrite(os.path.join(self.debug_dir, f"ocr_{ts}_input.jpg"), img_array)
+            except Exception as e:
+                print(f"[OCR] Debug save input error: {e}")
+
+        vis_full_img = None
+        if DEBUG_PADDLEOCR and self.debug_dir:
+            vis_full_img = img_array.copy()
+
+        # --- A) Custom Detector Strategy ---
+        if self.use_custom_detector and self.custom_detector:
+            try:
+                # 1. Detect
+                detections = self.custom_detector.detect(img_array, is_crop=True)
+                detections.sort(key=lambda x: x['bbox'][1])
+                
+                full_text_list = []
+                details_list = []
+
+                # Debug: Draw all detected boxes first (red)
+                if vis_full_img is not None:
+                    for det in detections:
+                        dbx, dby, dbw, dbh = det['bbox']
+                        cv2.rectangle(vis_full_img, (dbx, dby), (dbx+dbw, dby+dbh), (0, 0, 255), 2)
+                        
+                        # Draw segmentation mask if available
+                        if 'mask' in det and det['mask'] is not None:
+                            # Create colored overlay
+                            mask = det['mask']
+                            if mask.shape[:2] == vis_full_img.shape[:2]:
+                                # Green overlay for mask
+                                color_mask = np.zeros_like(vis_full_img)
+                                color_mask[mask > 0] = [0, 255, 0]
+                                vis_full_img = cv2.addWeighted(vis_full_img, 1.0, color_mask, 0.3, 0)
+                
+                for det in detections:
+                    x, y, w, h = det['bbox']
+                    crop = img_array[max(0, y):min(img_array.shape[0], y+h), 
+                                     max(0, x):min(img_array.shape[1], x+w)]
+                    
+                    if crop.size == 0: continue
+                    
+                    text = ""
+                    score = 0.0
+                    
+                    # 2. Recognize
+                    # Try PaddleOCR first
+                    if self.paddle_model:
+                        try:
+                            # Try with explicit det=False to avoid re-detecting
+                            try:
+                                rec_res = self.paddle_model.ocr(crop, det=False, rec=True, cls=False)
+                            except TypeError:
+                                # Fallback: Pipeline might not accept args or expect just img
+                                rec_res = self.paddle_model.ocr(crop)
+                            
+                            if DEBUG_PADDLEOCR:
+                                print(f"[PaddleOCR][DEBUG] Raw result type: {type(rec_res)}")
+
+                            # Parse results
+                            current_texts = []
+                            current_scores = []
+                            
+                            # Robust recursive parser for various PaddleOCR output formats
+                            def parse_paddle_result(res_obj):
+                                found_texts = []
+                                found_scores = []
+                                
+                                if isinstance(res_obj, (list, tuple)):
+                                    # Check if it's a standard result part: (text, score) or [text, score]
+                                    if len(res_obj) == 2 and isinstance(res_obj[0], str) and isinstance(res_obj[1], (float, int)):
+                                        return [res_obj[0]], [float(res_obj[1])]
+                                    
+                                    # Recurse into list/tuple
+                                    for item in res_obj:
+                                        t, s = parse_paddle_result(item)
+                                        found_texts.extend(t)
+                                        found_scores.extend(s)
+                                        
+                                elif isinstance(res_obj, dict):
+                                    # Handle dict-based results (e.g. from pipeline)
+                                    if 'rec_text' in res_obj:
+                                        found_texts.append(res_obj['rec_text'])
+                                        if 'rec_score' in res_obj:
+                                            found_scores.append(float(res_obj['rec_score']))
+                                    elif 'text' in res_obj:
+                                        found_texts.append(res_obj['text'])
+                                        if 'score' in res_obj:
+                                            found_scores.append(float(res_obj['score']))
+                                    elif 'rec_texts' in res_obj:
+                                        # List of texts
+                                        found_texts.extend(res_obj['rec_texts'])
+                                        if 'rec_scores' in res_obj:
+                                            found_scores.extend([float(x) for x in res_obj['rec_scores']])
+                                    else:
+                                        # Try to find 'res' or other containers
+                                        for key, val in res_obj.items():
+                                            if isinstance(val, (list, tuple, dict)):
+                                                t, s = parse_paddle_result(val)
+                                                found_texts.extend(t)
+                                                found_scores.extend(s)
+                                                
+                                return found_texts, found_scores
+
+                            # Apply parser
+                            if rec_res:
+                                current_texts, current_scores = parse_paddle_result(rec_res)
+
+                            if DEBUG_PADDLEOCR and not current_texts:
+                                print(f"[PaddleOCR][DEBUG] Failed to parse result: {rec_res}")
+
+                            if current_texts:
+                                text = " ".join(current_texts)
+                                score = sum(current_scores) / len(current_scores) if current_scores else 0.0
+
+                                # Debug: Write recognized text
+                                if vis_full_img is not None:
+                                     # Draw text near the box
+                                     pt = (x, y - 5)
+                                     cv2.putText(vis_full_img, f"{text[:10]} {score:.2f}", pt,
+                                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 0), 1)
+
+                        except Exception as e:
+                            print(f"[OCR] Paddle recognition error: {e}")
+                            import traceback
+                            traceback.print_exc()
+                            pass
+                
+                    # Fallback to EasyOCR if Paddle failed or unavailable
+                    if not text:
+                        # Ensure EasyOCR is initialized
+                        self._init_easyocr()
+                        if self.easyocr_reader:
+                            try:
+                                 res = self.easyocr_reader.readtext(crop, detail=1)
+                                 if res:
+                                     text = " ".join([r[1] for r in res])
+                                     score = sum([r[2] for r in res]) / len(res)
+                            except Exception:
+                                pass
+
+                    if text and self._is_valid_content(text):
+                        full_text_list.append(text)
+                        details_list.append({
+                            'text': text,
+                            'confidence': float(score),
+                            'bbox': det['bbox'],
+                            'box': [[x, y], [x+w, y], [x+w, y+h], [x, y+h]],
+                            'mask': det.get('mask')
+                        })
+                
+                # Save full result after loop
+                if vis_full_img is not None:
+                     try:
+                         # Ensure debug dir exists slightly redundantly or rely on init
+                         cv2.imwrite(os.path.join(self.debug_dir, f"ocr_{ts}_output.jpg"), vis_full_img)
+                     except Exception as e:
+                         print(f"[OCR] Debug save output error: {e}")
+
+                final_text = ' '.join(full_text_list)
+                if return_details:
+                    return final_text, details_list
+                return final_text
+
+            except Exception as e:
+                print(f"[OCR] Custom detector warning: {e}", flush=True)
+                # Fallback to standard flow
 
         # 1. PaddleOCR
         if self.paddle_model:

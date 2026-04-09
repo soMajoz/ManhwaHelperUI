@@ -57,25 +57,35 @@ class DeleteBubbleCommand(QUndoCommand):
         # Проверяем, что элемент вообще привязан к этой сцене; инвалидируем область до удаления
         if self.item.scene() is not None:
             try:
-                r = self.item.mapRectToScene(self.item.rect())
+                # FIX: используем boundingRect() а не rect() — boundingRect включает ширину пера (stroke),
+                # поэтому область инвалидации покрывает весь визуальный след элемента.
+                r = self.item.mapRectToScene(self.item.boundingRect())
                 self.view.scene.invalidate(r)
             except Exception:
                 pass
             self.view.scene.removeItem(self.item)
+            # FIX: scene.update() без аргументов принудительно перерисовывает весь viewport
+            # (аналог FullViewportUpdate для одного кадра). Нужно при SmartViewportUpdate
+            # чтобы Qt восстановил фон на месте удалённого элемента — иначе остаётся призрак.
+            self.view.scene.update()
+
 
         # 3. Обработка выделения
         if self.view.selected_bubble == self.item:
             self.view.selected_bubble = None
             self.view.reset_interactive_mode()
 
-        # 4. Синхронизация с repository (для зарефакторенной версии)
-        if hasattr(self.item, 'bubble_data') and hasattr(self.view, 'on_bubble_deleted_callback'):
-            bubble_id = self.item.bubble_data.id if hasattr(self.item, 'bubble_data') else None
-            if bubble_id is not None and self.view.on_bubble_deleted_callback:
-                self.view.on_bubble_deleted_callback(bubble_id)
+        # 4. Синхронизация с repository и внутренним маппингом (Fix 0xC0000005)
+        if hasattr(self.item, 'bubble_data'):
+            bid = self.item.bubble_data.id
+            if bid in self.view._bubble_items:
+                del self.view._bubble_items[bid]
+            
+            if hasattr(self.view, 'on_bubble_deleted_callback') and self.view.on_bubble_deleted_callback:
+                self.view.on_bubble_deleted_callback(bid)
 
-        # Обновляем диммер (если это не вызывает краш)
-        self.view.refresh_dimmer_state()
+        # Обновляем диммер немедленно (immediate=True) чтобы не было ghost artifacts
+        self.view.refresh_dimmer_state(immediate=True)
         self.view.viewport().update()
 
     def undo(self):
@@ -85,6 +95,9 @@ class DeleteBubbleCommand(QUndoCommand):
 
         if self.item not in self.view.current_bubbles:
             self.view.current_bubbles.append(self.item)
+            
+        if hasattr(self.item, 'bubble_data'):
+            self.view._bubble_items[self.item.bubble_data.id] = self.item
 
         self.item.set_editing(False)
         self.item.setSelected(False)
@@ -97,7 +110,7 @@ class DeleteBubbleCommand(QUndoCommand):
             self.item.set_interactive(True)
 
         self.item.update_visuals()
-        self.view.refresh_dimmer_state()
+        self.view.refresh_dimmer_state(immediate=True)
         
         # При undo нужно добавить обратно в repository (если есть callback)
         # Но это сложнее, т.к. нужно восстановить BubbleData из item
@@ -116,8 +129,17 @@ class CreateBubbleCommand(QUndoCommand):
         # Импорт здесь, чтобы разорвать круг зависимостей
         from utils.types_struct import BubbleData
         from .items import BubbleItem
+        try:
+            from utils.debug_log import debug_log
+        except Exception:
+            debug_log = None
 
-        new_id = len(self.view.current_bubbles) + 100
+        existing_ids = [
+            item.bubble_data.id
+            for item in self.view.current_bubbles
+            if hasattr(item, 'bubble_data') and item.bubble_data is not None
+        ]
+        new_id = (max(existing_ids) + 1) if existing_ids else 1
         # Создаем структуру данных
         b_data = BubbleData(new_id, self.cls_id, CLASS_NAMES[self.cls_id],
                             int(self.rect.x()), int(self.rect.y()),
@@ -127,13 +149,26 @@ class CreateBubbleCommand(QUndoCommand):
         self.item.setZValue(10)
         self.view.scene.addItem(self.item)
         self.view.current_bubbles.append(self.item)
+        self.view._bubble_items[new_id] = self.item
 
-        # Синхронизация с repository (Create tool)
-        if self.view.on_bubble_created_callback and b_data:
+        if debug_log is not None:
             try:
-                self.view.on_bubble_created_callback(b_data)
+                debug_log(
+                    "CreateBubbleCommand",
+                    f"redo new_id={new_id} class_id={self.cls_id} rect=({int(self.rect.x())},"
+                    f"{int(self.rect.y())},{int(self.rect.width())},{int(self.rect.height())}) "
+                    f"total_after={len(self.view.current_bubbles)}"
+                )
             except Exception:
                 pass
+
+        # Синхронизация с repository (Create tool)
+        if hasattr(self.view, 'on_bubble_created_callback') and self.view.on_bubble_created_callback and b_data:
+            try:
+                self.view.on_bubble_created_callback(b_data)
+            except Exception as e:
+                print(f"[CreateBubbleCommand] WARNING: on_bubble_created_callback failed: {e}")
+                import traceback; traceback.print_exc()
 
         # Сразу выделяем
         self.view.on_item_clicked(self.item)

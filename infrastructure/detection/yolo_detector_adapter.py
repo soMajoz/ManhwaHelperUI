@@ -62,3 +62,10 @@ class YOLODetectorAdapter:
         if not (0.0 <= threshold <= 1.0):
             raise ValueError(f"Threshold must be between 0.0 and 1.0, got: {threshold}")
         self._confidence_threshold = threshold
+
+    def set_filter_logos(self, enabled: bool) -> None:
+        """Включить/выключить фильтрацию логотипов"""
+        if hasattr(self._detector, 'set_filter_logos'):
+            self._detector.set_filter_logos(enabled)
+        else:
+             print("[YOLODetectorAdapter] Warning: underlying detector does not support set_filter_logos")

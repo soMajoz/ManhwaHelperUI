@@ -53,8 +53,12 @@ class ExportPSDFolderService:
 })();
 """.strip()
 
-    def __init__(self, psd_folder_service: PSDFolderService):
+    def __init__(self, psd_folder_service: PSDFolderService, write_debug_txt: bool = True):
         self._folder_service = psd_folder_service
+        self._write_debug_txt = bool(write_debug_txt)
+
+    def set_write_debug_txt(self, enabled: bool) -> None:
+        self._write_debug_txt = bool(enabled)
 
     # ------------------------------------------------------------------
     # Public API
@@ -145,17 +149,18 @@ class ExportPSDFolderService:
                     except Exception as e:
                         _progress(f"  ✗ bubble ID={bubble.id}: {e}")
 
-                # 4. Сохранить координаты в .txt файл (временная фича)
-                txt_path = os.path.splitext(psd_path)[0] + ".txt"
-                try:
-                    with open(txt_path, "w", encoding="utf-8") as f:
-                        for idx, lb in enumerate(debug_bubbles, start=1):
-                            # Координаты в локальном пространстве PSD (после масштабирования)
-                            f.write(self._format_debug_entry(lb))
-                            if idx < len(debug_bubbles):
-                                f.write("\n" + ("-" * 80) + "\n\n")
-                except Exception as e:
-                    _progress(f"  ⚠ Could not write txt coordinates: {e}")
+                # 4. Сохранить координаты в .txt файл, если debug-выписка включена в настройках
+                if self._write_debug_txt:
+                    txt_path = os.path.splitext(psd_path)[0] + ".txt"
+                    try:
+                        with open(txt_path, "w", encoding="utf-8") as f:
+                            for idx, lb in enumerate(debug_bubbles, start=1):
+                                # Координаты в локальном пространстве PSD (после масштабирования)
+                                f.write(self._format_debug_entry(lb))
+                                if idx < len(debug_bubbles):
+                                    f.write("\n" + ("-" * 80) + "\n\n")
+                    except Exception as e:
+                        _progress(f"  ⚠ Could not write txt coordinates: {e}")
 
                 # 5. Сохранить in-place и закрыть
                 conn.execute_jsx(self.SAVE_CLOSE_JSX)

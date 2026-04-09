@@ -23,7 +23,7 @@ CLASS_SHAPE_MAP = {
     # Остальные классы — по умолчанию прямоугольник/квадрат
     "logo": ("rectangle", "square"),
     "logo_end": ("rectangle", "square"),
-    "screams": ("rectangle", "square"),
+    "screams": ("oval", "circle"),
     "system": ("rectangle", "square"),
     "thought": ("oval", "circle"),
 }
@@ -42,8 +42,13 @@ def get_shape_for_class(class_name: str) -> Tuple[str, str]:
     Возвращает (приоритетная_форма, запасная_форма) для класса.
     Приоритет: rectangle/oval; запас: square/circle.
     """
+    if class_name is None:
+        class_name = ""
+    else:
+        class_name = str(class_name)
+        
     return CLASS_SHAPE_MAP.get(
-        (class_name or "").strip().lower(),
+        class_name.strip().lower(),
         ("rectangle", "square"),
     )
 
@@ -104,7 +109,6 @@ def _polygon_circle(x: float, y: float, w: float, h: float) -> List[Tuple[float,
         points.append((cx + r * math.cos(t), cy + r * math.sin(t)))
     return points
 
-
 def build_polygon(
     x: float, y: float, w: float, h: float,
     shape: str,
@@ -113,7 +117,12 @@ def build_polygon(
     Строит список вершин полигона для заданной формы.
     shape: "rectangle" | "square" | "oval" | "circle"
     """
-    shape = (shape or "rectangle").strip().lower()
+    if shape is None:
+        shape = "rectangle"
+    else:
+        shape = str(shape)
+        
+    shape = shape.strip().lower()
     if shape == "square":
         return _polygon_square(x, y, w, h)
     if shape == "oval":

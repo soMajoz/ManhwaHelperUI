@@ -7,6 +7,24 @@ from PIL import Image
 import cv2
 import numpy as np
 
+SAHI_OVERLAP_HEIGHT_RATIO = 0.35
+SAHI_OVERLAP_WIDTH_RATIO = 0.20
+SAHI_POSTPROCESS_TYPE = "NMS"
+SAHI_POSTPROCESS_MATCH_THRESHOLD = 0.45
+
+# --- Compatibility Patches for Loading Older/Custom Models ---
+try:
+    import torch
+    # Patch torch.load to bypass weights_only=True check in PyTorch 2.6+
+    _original_torch_load = torch.load
+    def _safe_load_wrapper(*args, **kwargs):
+        if 'weights_only' not in kwargs:
+            kwargs['weights_only'] = False
+        return _original_torch_load(*args, **kwargs)
+    torch.load = _safe_load_wrapper
+except ImportError:
+    pass
+
 
 class BubbleDetector:
     def __init__(self, model_path):
@@ -26,7 +44,7 @@ class BubbleDetector:
                 device='cuda:0',
             )
             print("[Detector] Model loaded successfully.", flush=True)
-            print("[Detector] Using optimized params: conf=0.10, iou=0.45, agnostic_nms=True, half=True", flush=True)
+            print(f"[Detector] Using optimized params: conf=0.10, overlap_h={SAHI_OVERLAP_HEIGHT_RATIO}, overlap_w={SAHI_OVERLAP_WIDTH_RATIO}, match_threshold={SAHI_POSTPROCESS_MATCH_THRESHOLD}, agnostic_nms=True, half=True", flush=True)
         except Exception as e:
             print(f"[Detector] ERROR loading model: {e}", flush=True)
             raise e
@@ -53,7 +71,7 @@ class BubbleDetector:
             # Определяем стратегию обработки
             needs_downscale = img_w > 1280
             scale_factor = 1.0
-            temp_image_path = image_path
+            image_to_process = original_img
             
             if needs_downscale:
                 # Даунскейлим до ширины 720, слайсы 720x1280 с дозаполнением
@@ -65,7 +83,24 @@ class BubbleDetector:
                 
                 print(f"[Detector] Downscaling: {img_w}x{img_h} -> {new_width}x{new_height} (scale: {scale_factor:.2f}x)", flush=True)
                 
-                resized_img = cv2.resize(original_img, (new_width, new_height), interpolation=cv2.INTER_AREA)
+                # Попытка ресайза на GPU через PyTorch (если картинка не слишком огромная)
+                resized_img = None
+                MAX_GPU_PIXELS = 20_000_000  # ~20 мегапикселей (например 2300 x 8000), чтобы не сломать CUDA контекст
+                
+                try:
+                    import torch
+                    import torch.nn.functional as F
+                    if torch.cuda.is_available() and (img_w * img_h) <= MAX_GPU_PIXELS:
+                        # HWC BGR -> BCHW BGR
+                        t = torch.from_numpy(original_img).to('cuda').permute(2, 0, 1).unsqueeze(0).float()
+                        # area interpolation is best for downscaling
+                        t_resized = F.interpolate(t, size=(new_height, new_width), mode='area')
+                        resized_img = t_resized.squeeze(0).permute(1, 2, 0).byte().cpu().numpy()
+                except Exception as gpu_err:
+                    print(f"[Detector] GPU Resize failed, falling back to CPU: {gpu_err}", flush=True)
+
+                if resized_img is None:
+                    resized_img = cv2.resize(original_img, (new_width, new_height), interpolation=cv2.INTER_AREA)
                 
                 # Дозаполнение по высоте до кратного SLICE_H, чтобы слайсы 720x1280 не обрезались
                 pad_h = (SLICE_H - new_height % SLICE_H) % SLICE_H
@@ -79,41 +114,32 @@ class BubbleDetector:
                     )
                     print(f"[Detector] Padded height by {pad_h} px -> {resized_img.shape[1]}x{resized_img.shape[0]}", flush=True)
                 
-                temp_image_path = image_path + ".temp_resized.jpg"
-                cv2.imwrite(temp_image_path, resized_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-                
-                slice_width = SLICE_W
-                slice_height = SLICE_H
-                print(f"[Detector] Using temp image: {new_width}x{new_height}, slices: {slice_width}x{slice_height} (with padding)", flush=True)
+                image_to_process = resized_img
+                slice_width, slice_height = SLICE_W, SLICE_H
+                print(f"[Detector] Using downscaled image, slices: {slice_width}x{slice_height}", flush=True)
             else:
                 # Узкое изображение - используем стандартную стратегию
-                slice_width = 1280
-                slice_height = 1280
+                slice_width, slice_height = 1280, 1280
                 print(f"[Detector] Standard slicing: {slice_width}x{slice_height}", flush=True)
 
             # Запускаем SAHI детекцию с оптимизированными параметрами
+            # SAHI get_sliced_prediction поддерживает numpy array напрямую
             print(f"[Detector] Starting SAHI prediction...", flush=True)
             result = get_sliced_prediction(
-                temp_image_path,
+                image_to_process,
                 self.detection_model,
                 slice_height=slice_height,
                 slice_width=slice_width,
-                overlap_height_ratio=0.2,
-                overlap_width_ratio=0.2,
+                overlap_height_ratio=SAHI_OVERLAP_HEIGHT_RATIO,
+                overlap_width_ratio=SAHI_OVERLAP_WIDTH_RATIO,
                 perform_standard_pred=False,
                 verbose=1,
                 # Оптимизированные параметры NMS для v4 medium
-                postprocess_type="NMS",
-                postprocess_match_threshold=0.45,      # iou=0.45
+                postprocess_type=SAHI_POSTPROCESS_TYPE,
+                postprocess_match_threshold=SAHI_POSTPROCESS_MATCH_THRESHOLD,      # iou=0.45
                 postprocess_class_agnostic=True        # agnostic_nms=True
             )
 
-            # Удаляем временный файл
-            if needs_downscale and os.path.exists(temp_image_path):
-                try:
-                    os.remove(temp_image_path)
-                except:
-                    pass
 
             bubbles = []
             print("[Detector] Analyzing detections dimensions...", flush=True)
@@ -129,12 +155,13 @@ class BubbleDetector:
                 
                 # Масштабируем координаты обратно к оригинальному размеру
                 if needs_downscale:
-                    x = int(x_scaled * scale_factor)
-                    y = int(y_scaled * scale_factor)
-                    w = int(w_scaled * scale_factor)
-                    h = int(h_scaled * scale_factor)
+                    x = x_scaled * scale_factor
+                    y = y_scaled * scale_factor
+                    w = w_scaled * scale_factor
+                    h = h_scaled * scale_factor
                 else:
-                    x, y, w, h = x_scaled, y_scaled, w_scaled, h_scaled
+                    x, y, w, h = float(x_scaled), float(y_scaled), float(w_scaled), float(h_scaled)
+
 
                 # === DEBUG LOGGING ===
                 if needs_downscale:
@@ -171,7 +198,10 @@ class BubbleDetector:
                     h_c = min(h, img_h - y_c)
                     
                     if w_c > 10 and h_c > 10:
-                        crop = original_img[y_c:y_c+h_c, x_c:x_c+w_c]
+                        # Slicing requires integers
+                        ix_c, iy_c, iw_c, ih_c = int(x_c), int(y_c), int(w_c), int(h_c)
+                        crop = original_img[iy_c:iy_c+ih_c, ix_c:ix_c+iw_c]
+
                         detected = self._detect_bubble_shape(crop)
                         if detected:
                             bubble.detected_shape = detected
@@ -193,9 +223,15 @@ class BubbleDetector:
             traceback.print_exc()
             return []
 
+    def set_filter_logos(self, enabled: bool):
+        """Enable/disable filtering of logo classes"""
+        self.filter_logos = enabled
+        print(f"[Detector] Logo filtering set to: {enabled}")
+
     def _remove_exact_duplicates(self, bubbles):
         """
         Удаляет только полные дубликаты (ошибка SAHI на стыке слайсов).
+        Also filters logo classes if enabled.
         """
         if not bubbles: return []
 
@@ -205,7 +241,18 @@ class BubbleDetector:
         sorted_bubbles = sorted(bubbles, key=lambda b: b.confidence, reverse=True)
         keep = []
 
+        # Classes to filter if enabled
+        # logo, logo_end - usually these are the class names.
+        # We need to check exact names from model.names if possible, but matching by string is safer if IDs change.
+        LOGO_CLASSES = ['logo', 'logo_end']
+
         for b in sorted_bubbles:
+            # Filter logos if enabled
+            if getattr(self, 'filter_logos', False):
+                if b.class_name in LOGO_CLASSES:
+                    # print(f"[Detector] Filtering logo: {b.class_name} at {b.x},{b.y}")
+                    continue
+
             is_dup = False
             for k in keep:
                 # Проверка IOU (Intersection Over Union)
@@ -268,14 +315,11 @@ class BubbleDetector:
             x, y, w, h = cv2.boundingRect(c)
             bbox_area = w * h
             
-            if bbox_area <= 0:
-                return None
-                
             # Extent: Ratio of Contour Area to Bounding Rect Area
             # Rectangle ≈ 1.0 (fills the box)
             # Oval ≈ pi/4 ≈ 0.785
             # Diamond ≈ 0.5
-            extent = area / bbox_area
+            extent = area / bbox_area if bbox_area > 0 else 0
             
             # Solidity: Ratio of Contour Area to Convex Hull Area
             # Rectangle ≈ 1.0

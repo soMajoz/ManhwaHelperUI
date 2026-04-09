@@ -155,6 +155,21 @@ class PhotoshopClient:
             x, y = bubble_data.x, bubble_data.y
             w, h = max(20, bubble_data.w), max(20, bubble_data.h)
 
+            # --- AUTO-CENTERING OVERRIDE ---
+            # If "Center Text" tool was used, we have precise Y and H calculated to fit text tight
+            forced_baseline_shift = None
+            if hasattr(bubble_data, 'auto_centered_coords') and bubble_data.auto_centered_coords:
+                acc = bubble_data.auto_centered_coords
+                if 'y' in acc and 'h' in acc:
+                    # Log override
+                    print(f"[PS] Layer #{bubble_data.id}: Using Auto-Centered coords. "
+                          f"Y: {y}->{acc['y']}, H: {h}->{acc['h']}", flush=True)
+                    y = acc['y']
+                    h = max(20, acc['h'])
+                if 'bs' in acc:
+                    forced_baseline_shift = acc['bs']
+                    print(f"[PS] Layer #{bubble_data.id}: Using Auto-Centered Baseline Shift: {forced_baseline_shift}", flush=True)
+
             if bubble_data.text_color and bubble_data.text_color != "#000000":
                 final_text_color = bubble_data.text_color
             else:
@@ -174,29 +189,33 @@ class PhotoshopClient:
             has_stroke = False
             sc_r, sc_g, sc_b = (255, 255, 255)
             s_size = 0.0
+            s_opacity = 100.0
             if bubble_data.stroke_enabled:
                 has_stroke = True
                 sc_r, sc_g, sc_b = self._hex_to_rgb(bubble_data.stroke_color)
                 s_size = float(bubble_data.stroke_width)
+                s_opacity = float(getattr(bubble_data, 'stroke_opacity', 100.0))
             elif preset_st:
                 has_stroke = True
                 c = st_obj.color_hex if hasattr(st_obj, 'color_hex') else st_obj.get('color_hex', 'FFFFFF')
-                # Убеждаемся что цвет в правильном формате (без #, _hex_to_rgb сам обработает)
                 if isinstance(c, str) and c.startswith('#'):
                     c = c.lstrip('#')
                 sc_r, sc_g, sc_b = self._hex_to_rgb(c)
                 s_size = float(st_obj.size if hasattr(st_obj, 'size') else st_obj.get('size', 2))
+                s_opacity = float(st_obj.opacity if hasattr(st_obj, 'opacity') else st_obj.get('opacity', 100.0))
 
             # GLOW
             has_glow = False
             gl_r, gl_g, gl_b = (255, 255, 255)
             gl_size = 0.0
             gl_spread = 0.0
+            gl_opacity = 75.0
             if bubble_data.glow_enabled:
                 has_glow = True
                 gl_r, gl_g, gl_b = self._hex_to_rgb(bubble_data.glow_color)
                 gl_size = float(bubble_data.glow_size if bubble_data.glow_size else 15)
                 gl_spread = float(getattr(bubble_data, 'glow_spread', 0))
+                gl_opacity = float(getattr(bubble_data, 'glow_opacity', 75.0))
 
             # GRADIENT
             has_grad = False
@@ -214,9 +233,8 @@ class PhotoshopClient:
                 has_grad = True
                 gr1_r, gr1_g, gr1_b = self._hex_to_rgb(bubble_data.gradient_color1)
                 gr2_r, gr2_g, gr2_b = self._hex_to_rgb(bubble_data.gradient_color2)
-                print(f"[PS] Gradient colors: {bubble_data.gradient_color1} -> {bubble_data.gradient_color2} (RGB: {gr1_r},{gr1_g},{gr1_b} -> {gr2_r},{gr2_g},{gr2_b})", flush=True)
-                ang = float(getattr(bubble_data, 'gradient_angle', 90.0))
-                gr_angle = 90.0 - ang
+                # Correct angle passing (raw angle)
+                gr_angle = float(getattr(bubble_data, 'gradient_angle', 90.0))
                 gr_blend_mode = getattr(bubble_data, 'gradient_blend_mode', 'normal')
                 gr_opacity = float(getattr(bubble_data, 'gradient_opacity', 100.0))
                 gr_reverse = getattr(bubble_data, 'gradient_reverse', False)
@@ -241,10 +259,23 @@ class PhotoshopClient:
             # Коррекция leading: в пресетах используется строка "auto",
             # которая в старой логике означала "не задавать явное значение".
             raw_leading = s_get("leading", None)
-            if isinstance(raw_leading, str) and raw_leading.lower() == "auto":
+            
+            # Priority: 
+            # 1. Computed Leading (from text_form_service) - ensures WYSIWYG
+            # 2. Explicit Preset Leading (if not "auto")
+            # 3. None (Auto)
+            
+            leading_val = None
+            if hasattr(bubble_data, 'computed_leading') and bubble_data.computed_leading is not None:
+                leading_val = float(bubble_data.computed_leading)
+                print(f"[PS] Using computed leading: {leading_val:.2f}pt", flush=True)
+            elif isinstance(raw_leading, str) and raw_leading.lower() == "auto":
                 leading_val = None
             else:
                 leading_val = raw_leading
+            
+            # Baseline shift: override if forced, else use style
+            computed_bs = forced_baseline_shift if forced_baseline_shift is not None else s_get("baseline_shift", None)
 
             typo_params = {
                 'anti_alias': anti_alias_value,
@@ -257,7 +288,7 @@ class PhotoshopClient:
                 'leading': leading_val,  # None = auto, число = явно заданный интерлиньяж
                 'horizontal_scale': s_get("horizontal_scale", None),  # процент, None = 100
                 'vertical_scale': s_get("vertical_scale", None),  # процент, None = 100
-                'baseline_shift': s_get("baseline_shift", None),  # смещение в пунктах
+                'baseline_shift': computed_bs,  # смещение в пунктах
             }
             # Определяем размер шрифта: приоритет computed_font_size -> font_size из пресета
             computed_size = getattr(bubble_data, 'computed_font_size', None)
@@ -277,8 +308,8 @@ class PhotoshopClient:
                 tc=(tc_r, tc_g, tc_b),
                 rect=(x, y, w, h),
                 group=group_name,
-                stroke=(has_stroke, s_size, sc_r, sc_g, sc_b) if has_stroke else None,
-                glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b) if has_glow else None,
+                stroke=(has_stroke, s_size, sc_r, sc_g, sc_b, s_opacity) if has_stroke else None,
+                glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b, gl_opacity) if has_glow else None,
                 grad=(has_grad, gr_angle, gr_blend_mode, gr_opacity, gr_reverse, gr_align, gr_scale, gr_type,
                       gr1_r, gr1_g, gr1_b, gr2_r, gr2_g, gr2_b) if has_grad else None,
                 typo=typo_params
@@ -331,38 +362,46 @@ class PhotoshopClient:
         has_grad = grad is not None
         
         if has_stroke:
-            _, s_sz, s_r, s_g, s_b = stroke
+            _, s_sz, s_r, s_g, s_b, s_opac = stroke
         if has_glow:
-            _, gl_sz, gl_spr, gl_r, gl_g, gl_b = glow
+            _, gl_sz, gl_spr, gl_r, gl_g, gl_b, gl_opac = glow
         if has_grad:
             _, gr_ang, gr_blend, gr_opac, gr_rev, gr_align_val, gr_scl, gr_tp, g1_r, g1_g, g1_b, g2_r, g2_g, g2_b = grad
 
         # === БЛОЧНАЯ СТРУКТУРА JSX ===
         # Генерируем JSX код блоками - добавляем только то, что задано
         
-        # Подготовка переменных для DPI коррекции
+        # Подготовка переменных для DPI коррекции и сохранение окружения
         jsx_vars = [
-            "var doc = app.activeDocument;",
-            "var res = doc.resolution;",
-            "var ratio = 72.0 / res;",
+            "var originalRuler = app.preferences.rulerUnits;",
+            "var originalType = app.preferences.typeUnits;",
+            "var originalBaseUnit = UnitValue.baseUnit;",
+            "app.preferences.rulerUnits = Units.PIXELS;",
+            "app.preferences.typeUnits = TypeUnits.POINTS;",
+            "try {",
+            "    var doc = app.activeDocument;",
+            "    var res = doc.resolution;",
+            "    var ratio = 72.0 / res;",
             "",
-            "// Пересчитываем пиксели в пункты",
-            f"var x_pt = {x} * ratio;",
-            f"var y_pt = {y} * ratio;",
-            f"var w_pt = {w} * ratio;",
-            f"var h_pt = {h} * ratio;",
-            f"var size_pt = {size} * ratio;",
+            "    // Геометрия в абсолютных пикселях",
+            f"    var x_px = {x};",
+            f"    var y_px = {y};",
+            f"    var w_px = {w};",
+            f"    var h_px = {h};",
+            "",
+            "    // Типографика конвертируется в пункты",
+            f"    var size_pt = {size} * ratio;",
         ]
         
         # Добавляем переменные для эффектов только если они нужны
         if has_stroke:
-            jsx_vars.append(f"var stroke_pt = {f(s_sz)} * ratio;")
+            jsx_vars.append(f"    var stroke_px = {f(s_sz)};")
         if has_glow:
-            jsx_vars.append(f"var blur_pt = {f(gl_sz)} * ratio;")
+            jsx_vars.append(f"    var blur_px = {f(gl_sz)};")
         if typo.get('baseline_shift') is not None:
-            jsx_vars.append(f"var baseline_pt = {f(typo['baseline_shift'])} * ratio;")
+            jsx_vars.append(f"    var baseline_pt = {f(typo['baseline_shift'])} * ratio;")
         if typo.get('leading') is not None:
-            jsx_vars.append(f"var leading_pt = {f(typo['leading'])} * ratio;")
+            jsx_vars.append(f"    var leading_pt = {f(typo['leading'])} * ratio;")
         
         jsx_vars_code = "\n            ".join(jsx_vars)
         
@@ -378,10 +417,10 @@ class PhotoshopClient:
             var ti = layer.textItem;
             ti.kind = TextType.PARAGRAPHTEXT;
 
-            // Позиция и размеры
-            ti.position = [new UnitValue(x_pt, "pt"), new UnitValue(y_pt, "pt")];
-            ti.width = new UnitValue(w_pt, "pt"); 
-            ti.height = new UnitValue(h_pt, "pt");
+            // Позиция и размеры (используем Points и ratio для абсолютной стабильности на любом DPI)
+            ti.position = [new UnitValue(x_px * ratio, "pt"), new UnitValue(y_px * ratio, "pt")];
+            ti.width = new UnitValue(w_px * ratio, "pt"); 
+            ti.height = new UnitValue(h_px * ratio, "pt");
 
             // Текст и шрифт
             ti.contents = "{safe_text}";
@@ -408,9 +447,29 @@ class PhotoshopClient:
         # Leading (интерлиньяж)
         leading_val = typo.get('leading')
         if leading_val is not None:
-            # Если leading задан явно
-            jsx_typo.append("ti.autoLeading = false;")
-            jsx_typo.append("try { ti.leading = new UnitValue(leading_pt, 'pt'); } catch(e) {}")
+            # Fallback for Leading: Use ActionManager (V6-B verified) because DOM is flaky
+            if leading_val is not None:
+                # ВАЖНО: Используем StringID "textLayer" вместо "layer" - проверено (V6-B)
+                jsx_typo.append("""
+                try {
+                    var idSet = stringIDToTypeID("set");
+                    var desc = new ActionDescriptor();
+                    var ref = new ActionReference();
+                    ref.putProperty(stringIDToTypeID("property"), stringIDToTypeID("textStyle"));
+                    ref.putEnumerated(stringIDToTypeID("textLayer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
+                    desc.putReference(stringIDToTypeID("null"), ref);
+                    
+                    var styleDesc = new ActionDescriptor();
+                    styleDesc.putBoolean(stringIDToTypeID("autoLeading"), false);
+                    styleDesc.putUnitDouble(stringIDToTypeID("leading"), stringIDToTypeID("pointsUnit"), leading_pt);
+                    
+                    desc.putObject(stringIDToTypeID("to"), stringIDToTypeID("textStyle"), styleDesc);
+                    executeAction(idSet, desc, DialogModes.NO);
+                } catch(e) {
+                    // Fallback to DOM if AM fails (unlikely given verification)
+                    try { ti.autoLeading = false; ti.leading = new UnitValue(leading_pt, 'pt'); } catch(e2) {}
+                }
+                """)
         
         # Hyphenation (переносы)
         if typo.get('hyphenation') is not None:
@@ -477,8 +536,8 @@ class PhotoshopClient:
                     s.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
                     s.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
                     s.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
-                    s.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
-                    s.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pointsUnit"), stroke_pt);
+                    s.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {s_opac});
+                    s.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), stroke_px);
                     var sc = new ActionDescriptor();
                     sc.putDouble(stringIDToTypeID("red"), {s_r});
                     sc.putDouble(stringIDToTypeID("green"), {s_g});
@@ -494,7 +553,7 @@ class PhotoshopClient:
                     var g = new ActionDescriptor();
                     g.putBoolean(stringIDToTypeID("enabled"), true);
                     g.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
-                    g.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), 100.0);
+                    g.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {gl_opac});
                     var gc = new ActionDescriptor();
                     gc.putDouble(stringIDToTypeID("red"), {gl_r});
                     gc.putDouble(stringIDToTypeID("green"), {gl_g});
@@ -502,7 +561,7 @@ class PhotoshopClient:
                     g.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), gc);
                     g.putEnumerated(stringIDToTypeID("glowTechnique"), stringIDToTypeID("matteTechnique"), stringIDToTypeID("softerMatte"));
                     g.putUnitDouble(stringIDToTypeID("chokeMatte"), stringIDToTypeID("percentUnit"), {f(gl_spr)});
-                    g.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), blur_pt);
+                    g.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pixelsUnit"), blur_px);
                     fx.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), g);
                 """)
             
@@ -623,6 +682,11 @@ class PhotoshopClient:
             {jsx_typo_code}
             {jsx_select}
             {jsx_effects}
+            }} finally {{
+                app.preferences.rulerUnits = originalRuler;
+                app.preferences.typeUnits = originalType;
+                UnitValue.baseUnit = originalBaseUnit;
+            }}
         }})();
         """
         return jsx

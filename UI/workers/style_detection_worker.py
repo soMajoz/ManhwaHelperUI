@@ -17,16 +17,29 @@ class StyleDetectionWorker(QThread):
     error = pyqtSignal(str)
     progress = pyqtSignal(int, int)  # current, total
 
-    def __init__(self, image_path: str, canvas_items: list, config):
+    def __init__(self, image_path: str, bubbles: list, config):
         super().__init__()
         self.image_path = image_path
-        self.canvas_items = canvas_items
+        # Снимаем снэпшот данных (id + координаты), чтобы не держать ссылку на объекты через границы потоков.
+        self._bubble_snapshots = [
+            {
+                'id': b.x,
+                'x': int(b.x),
+
+                'y': int(b.y),
+                'w': int(b.w),
+                'h': int(b.h),
+                'data_obj': b # Сохраняем ссылку для обновления В КОНЦЕ, но в run() используем только snapshot
+            }
+            for b in bubbles
+        ]
         self.config = config
         self._is_cancelled = False
 
     def run(self):
         try:
-            if self._is_cancelled or not self.canvas_items:
+            if self._is_cancelled or not self._bubble_snapshots:
+
                 self.finished.emit(0)
                 return
 
@@ -61,26 +74,27 @@ class StyleDetectionWorker(QThread):
                     pass
 
             items_to_process = [
-                (item, item.bubble_data)
-                for item in self.canvas_items
-                if hasattr(item, 'bubble_data') and item.bubble_data.w >= 5 and item.bubble_data.h >= 5
+                snap
+                for snap in self._bubble_snapshots
+                if snap['w'] >= 5 and snap['h'] >= 5
             ]
             total = len(items_to_process)
 
             analyzed_count = 0
-            for i, (item, bubble_data) in enumerate(items_to_process):
+            for i, snap in enumerate(items_to_process):
                 if self._is_cancelled:
                     break
 
                 self.progress.emit(i + 1, total)
 
                 try:
-                    bbox = (bubble_data.x, bubble_data.y, bubble_data.w, bubble_data.h)
+                    bbox = (snap['x'], snap['y'], snap['w'], snap['h'])
                     detected_styles = detector.detect_styles(full_img, bbox)
-                    bubble_data.update_from_style_detector(detected_styles)
+                    # Обновляем данные (Python-объект, это безопасно)
+                    snap['data_obj'].update_from_style_detector(detected_styles)
                     analyzed_count += 1
                 except Exception as e:
-                    print(f"[StyleDetectionWorker] Error bubble {bubble_data.id}: {e}")
+                    print(f"[StyleDetectionWorker] Error bubble {snap['id']}: {e}")
 
             self.finished.emit(analyzed_count)
         except Exception as e:

@@ -69,16 +69,36 @@ class TypographyBlockStrategy:
         # Leading (line spacing); если dpi_ratio is None — в JSX используется переменная fontRatio
         if data.leading and data.leading != "auto":
             leading_val = float(data.leading)
-            if dpi_ratio is not None:
-                leading_pt = leading_val * dpi_ratio
-                blocks.append(f"""
-        textItem.autoLeading = false;
-        textItem.leading = new UnitValue({leading_pt:.2f}, 'pt');
-            """.strip())
-            else:
-                blocks.append(f"""
-        textItem.autoLeading = false;
-        textItem.leading = new UnitValue({leading_val} * fontRatio, 'pt');
+            # Fallback for Leading: Use ActionManager (V6-B verified) because DOM is flaky
+            # ВАЖНО: Используем StringID "textLayer" вместо "layer" - проверено (V6-B)
+            # Leading value passed here is already in points (if dpi_ratio used) or needs calc
+            
+            leading_pt = leading_val * dpi_ratio if dpi_ratio is not None else None
+            final_leading_val = leading_pt if dpi_ratio is not None else f"{leading_val} * ratio"
+            
+            # Если значение - строка (expression), нужно вставить её в JSX
+            # Если число - форматируем
+            val_str = f"{final_leading_val:.2f}" if isinstance(final_leading_val, (int, float)) else final_leading_val
+            
+            blocks.append(f"""
+        try {{
+            var idSet = stringIDToTypeID("set");
+            var desc = new ActionDescriptor();
+            var ref = new ActionReference();
+            ref.putProperty(stringIDToTypeID("property"), stringIDToTypeID("textStyle"));
+            ref.putEnumerated(stringIDToTypeID("textLayer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
+            desc.putReference(stringIDToTypeID("null"), ref);
+            
+            var styleDesc = new ActionDescriptor();
+            styleDesc.putBoolean(stringIDToTypeID("autoLeading"), false);
+            styleDesc.putUnitDouble(stringIDToTypeID("leading"), stringIDToTypeID("pointsUnit"), {val_str});
+            
+            desc.putObject(stringIDToTypeID("to"), stringIDToTypeID("textStyle"), styleDesc);
+            executeAction(idSet, desc, DialogModes.NO);
+        }} catch(e) {{
+            // Fallback to DOM if AM fails
+            try {{ textItem.autoLeading = false; textItem.leading = new UnitValue({val_str}, 'pt'); }} catch(e2) {{}}
+        }} 
             """.strip())
         
         # Justification

@@ -74,17 +74,6 @@ class GradientBlockStrategy:
         
         return f"""
         // === GRADIENT EFFECT ===
-        doc.activeLayer = textLayer;
-        
-        var gradMainDesc = new ActionDescriptor();
-        var gradRef = new ActionReference();
-        gradRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        gradRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        gradMainDesc.putReference(stringIDToTypeID("null"), gradRef);
-        
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
-        
         var gradientFillDesc = new ActionDescriptor();
         gradientFillDesc.putBoolean(stringIDToTypeID("enabled"), true);
         gradientFillDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("{blend_mode_js}"));
@@ -135,6 +124,4 @@ class GradientBlockStrategy:
         gradientFillDesc.putObject(stringIDToTypeID("gradient"), stringIDToTypeID("gradientClassEvent"), gDef);
         
         layerEffects.putObject(stringIDToTypeID("gradientFill"), stringIDToTypeID("gradientFill"), gradientFillDesc);
-        gradMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
-        executeAction(stringIDToTypeID("set"), gradMainDesc, DialogModes.NO);
         """.strip()

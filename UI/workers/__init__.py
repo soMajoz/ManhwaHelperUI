@@ -8,18 +8,22 @@ from .detection_worker import DetectionWorker
 from .scan_worker import ScanWorker
 from .ocr_worker import OCRWorker
 from .export_worker import ExportWorker
-from .redakt_worker import RedaktLoadWorker, RedaktMatchWorker, RedaktMatchWorkerVector
+from .form_text_worker import FormTextWorker
+from .redakt_worker import RedaktLoadWorker, RedaktMatchWorkerVector
 from .language_worker import LanguageChangeWorker
 from .style_detection_worker import StyleDetectionWorker
+from .psd_folder_worker import PSDFolderWorker, ExportPSDFolderWorker
 
 __all__ = [
     'DetectionWorker',
     'ScanWorker',
     'OCRWorker',
     'ExportWorker',
+    'FormTextWorker',
     'RedaktLoadWorker',
-    'RedaktMatchWorker',
     'RedaktMatchWorkerVector',
     'LanguageChangeWorker',
     'StyleDetectionWorker',
+    'PSDFolderWorker',
+    'ExportPSDFolderWorker',
 ]

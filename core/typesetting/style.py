@@ -20,6 +20,8 @@ class TypesetTextStyle:
     # --- Font & size ---
     font_path: str = ""  # Path to .ttf/.otf for FreeType/HarfBuzz
     font_size_pt: float = 12.0  # Point size
+    color_hex: str = "#000000"  # HEX color for Photoshop compatibility
+    justification: str = "center" # left, center, right, justify
 
     # --- Line & spacing ---
     # Leading: line height. Can be px or % of em; use leading_px for absolute, or leading_percent (e.g. 120 = 120% of em)
@@ -55,8 +57,15 @@ class TypesetTextStyle:
     # --- Hyphenation (for layout) ---
     hyphenation_lang: str = "ru"  # pyphen language (e.g. "ru", "en_US")
     hyphenation_enabled: bool = True
-    min_word_length_for_hyphenation: int = 5
+    min_word_length_for_hyphenation: int = 6
     max_consecutive_hyphenated_lines: int = 3
+
+    # --- Shape symmetry tolerance ---
+    # Fraction of the widest line [0.0–1.0] within which two mirrored lines are
+    # considered 'symmetric enough' and contribute zero symmetry penalty.
+    # 0.15 means: if |line[i] - line[opp]| <= 15% of max_width → no penalty.
+    # Example: 'но стоять / впереди и вести / солдат.' has ~13% asymmetry → passes.
+    symmetry_tolerance: float = 0.15
 
     # --- Justification (for layout) ---
     justification: str = "center"  # "left", "center", "right", "justify"

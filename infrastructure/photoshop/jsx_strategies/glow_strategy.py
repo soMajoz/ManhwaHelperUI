@@ -36,25 +36,12 @@ class GlowBlockStrategy:
         
         return f"""
         // === GLOW EFFECT ===
-        // Select the created layer
-        doc.activeLayer = textLayer;
-        
-        var glowMainDesc = new ActionDescriptor();
-        var glowRef = new ActionReference();
-        glowRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        glowRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        glowMainDesc.putReference(stringIDToTypeID("null"), glowRef);
-        
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
-        
         var outerGlowDesc = new ActionDescriptor();
         outerGlowDesc.putBoolean(stringIDToTypeID("enabled"), true);
         outerGlowDesc.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
         outerGlowDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {data.glow_opacity:.2f});
-        // Конвертируем размер из пикселей в points через ratio (как в старой версии)
-        var glow_size_pt = {glow_size_px:.2f} * ratio;
-        outerGlowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pointsUnit"), glow_size_pt);
+        // Используем pixelsUnit напрямую без ratio для абсолютного размера в пикселях
+        outerGlowDesc.putUnitDouble(stringIDToTypeID("blur"), stringIDToTypeID("pixelsUnit"), {glow_size_px:.2f});
         outerGlowDesc.putInteger(stringIDToTypeID("chokeMatte"), {int(data.glow_spread)});
         
         var glowColor = new ActionDescriptor();
@@ -64,7 +51,4 @@ class GlowBlockStrategy:
         outerGlowDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), glowColor);
         
         layerEffects.putObject(stringIDToTypeID("outerGlow"), stringIDToTypeID("outerGlow"), outerGlowDesc);
-        glowMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
-        
-        executeAction(stringIDToTypeID("set"), glowMainDesc, DialogModes.NO);
         """.strip()

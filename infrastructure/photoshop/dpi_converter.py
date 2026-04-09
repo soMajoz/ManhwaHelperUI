@@ -101,6 +101,6 @@ class DPIConverter:
             'y': y * coord_ratio,
             'w': w * coord_ratio,
             'h': h * coord_ratio,
-            'font_size': font_size * font_scale_ratio,
+            'font_size': font_size,
             'ratio': coord_ratio  # Для stroke/glow/gradient sizes
         }
