@@ -99,6 +99,30 @@ _PIECEWISE_FONT_MODELS: Dict[str, Dict[int, Dict[str, Any]]] = {
     },
 }
 
+_SPECIAL_PUNCTUATION_FONT_MODELS: Dict[str, Dict[str, Any]] = {
+    "speech": {"scale": 5.266026, "coefficients": {"bubble_width": 0.2869, "bubble_height": 0.2267, "bubble_aspect": 0.0602}},
+    "screams": {"scale": 6.901556, "coefficients": {"bubble_width": 0.2417, "bubble_height": 0.2465, "bubble_aspect": -0.0047}},
+    "thought": {"scale": 1.492676, "coefficients": {"bubble_width": 0.5295, "bubble_height": 0.2110, "bubble_aspect": 0.3185}},
+    "speech_background": {"scale": 18.0, "coefficients": {}},
+    "background": {"scale": 3.761671, "coefficients": {"bubble_width": 0.3359, "bubble_height": 0.2337, "bubble_aspect": 0.1022}},
+}
+
+_SPECIAL_PUNCTUATION_MULTIPLIERS: Dict[Tuple[str, str], float] = {
+    ("speech", "..."): 0.99,
+    ("speech", "!.."): 1.12,
+    ("speech", "?.."): 0.91,
+    ("speech", "!!!"): 1.01,
+    ("speech", "???"): 0.90,
+    ("speech", "?!"): 1.11,
+    ("screams", "..."): 0.26,
+    ("screams", "!.."): 1.00,
+    ("screams", "!!!"): 1.08,
+    ("screams", "?!"): 1.08,
+    ("thought", "..."): 0.97,
+    ("thought", "!!!"): 1.57,
+    ("thought", "?!"): 1.05,
+}
+
 
 def _estimate_size_scale_for_text(shape_class: str, char_count: int) -> float:
     """
@@ -188,6 +212,16 @@ def _plain_text_for_estimation(text: str) -> str:
     return " ".join(x for x in merged if x).strip()
 
 
+def _normalized_special_punctuation(text: str) -> Optional[str]:
+    plain = re.sub(r"\s+", "", (text or "").strip())
+    if not plain:
+        return None
+    plain = plain.replace("…", "...")
+    if plain in ("...", "!..", "?..", "!!!", "???", "?!"):
+        return plain
+    return None
+
+
 def _formula_features(poly: Any, text: str) -> Dict[str, float]:
     minx, miny, maxx, maxy = poly.bounds
     plain = _plain_text_for_estimation(text)
@@ -203,6 +237,15 @@ def _formula_features(poly: Any, text: str) -> Dict[str, float]:
         "chars_nonspace": float(chars_nonspace),
         "words_count": float(words_count),
     }
+
+
+def _layout_profile_for_shape(shape_class: str) -> Optional[str]:
+    cls = (shape_class or "").strip().lower()
+    if cls in ("speech", "oval", "circle", "radio", "thought"):
+        return "oval"
+    if cls in ("background", "speech_background", "system"):
+        return "background"
+    return None
 
 
 def _apply_power_formula(scale: float, coefficients: Dict[str, float], features: Dict[str, float]) -> float:
@@ -239,10 +282,27 @@ def _predict_line_count(shape_class: str, features: Dict[str, float]) -> Optiona
     return max(1, min(lines, upper_bound))
 
 
-def _predict_font_size_from_old_work(shape_class: str, features: Dict[str, float]) -> Optional[Tuple[float, int, str]]:
+def _predict_font_size_from_old_work(
+    shape_class: str,
+    features: Dict[str, float],
+    text: str = "",
+) -> Optional[Tuple[float, int, str]]:
     cls = _normalize_formula_class(shape_class)
     if not cls:
         return None
+
+    punctuation_key = _normalized_special_punctuation(text)
+    if punctuation_key:
+        punctuation_model = _SPECIAL_PUNCTUATION_FONT_MODELS.get(cls)
+        if punctuation_model:
+            punct_value = _apply_power_formula(
+                punctuation_model["scale"],
+                punctuation_model["coefficients"],
+                features,
+            )
+            punct_value *= _SPECIAL_PUNCTUATION_MULTIPLIERS.get((cls, punctuation_key), 1.0)
+            if math.isfinite(punct_value) and punct_value > 0:
+                return punct_value, 1, f"punctuation:{punctuation_key}"
 
     predicted_lines = _predict_line_count(cls, features)
     piecewise_map = _PIECEWISE_FONT_MODELS.get(cls, {})
@@ -277,6 +337,17 @@ def _predict_font_size_from_old_work(shape_class: str, features: Dict[str, float
         return blended, lines, "piecewise_blended"
 
     return piecewise_size, lines, "piecewise"
+
+
+def _preferred_line_count_for_layout(poly: Any, text: str, shape_class: str) -> Optional[int]:
+    punctuation_key = _normalized_special_punctuation(text)
+    if punctuation_key:
+        return 1
+    cls = _normalize_formula_class(shape_class)
+    if not cls:
+        return None
+    features = _formula_features(poly, text)
+    return _predict_line_count(cls, features)
 
 
 
@@ -413,10 +484,15 @@ def _try_layout_at_size(
         hyphen_width_px = sum(a.advance_px for a in h_atoms) if h_atoms else 0.0
         
         typesetter = ShapeTypesetter(poly, typeset_style, dpi=dpi, hyphen_width_px=hyphen_width_px)
+        layout_profile = _layout_profile_for_shape(shape_class)
+        preferred_line_count = _preferred_line_count_for_layout(poly, text, shape_class)
         
-        # Use proportional layout for oval/circle shapes, DP for rectangles
-        use_proportional = shape_class in ("oval", "circle", "speech", "thought")
-        print(f"DEBUG: Bubble class='{shape_class}' proportional={use_proportional} poly_bounds={poly.bounds}")
+        # Use candidate-scored layout for classes where we have explicit shape preferences.
+        use_proportional = layout_profile is not None
+        print(
+            f"DEBUG: Bubble class='{shape_class}' proportional={use_proportional} "
+            f"profile={layout_profile} preferred_lines={preferred_line_count} poly_bounds={poly.bounds}"
+        )
         
         if use_proportional:
             # Calculate widest character for margin rule
@@ -431,6 +507,8 @@ def _try_layout_at_size(
                 start_baseline_y=start_baseline_y,
                 justify=typeset_style.justification,
                 max_char_width=max_char_width,
+                profile=layout_profile or "oval",
+                preferred_line_count=preferred_line_count,
             )
         else:
             placed_lines = typesetter.layout(
@@ -543,6 +621,9 @@ def _try_layout_at_size(
                     preprocessed,
                     start_baseline_y=corrected_start_y,
                     justify=typeset_style.justification,
+                    max_char_width=max_char_width,
+                    profile=layout_profile or "oval",
+                    preferred_line_count=preferred_line_count,
                 )
                 
                 if placed_lines_retry:
@@ -635,7 +716,7 @@ def _estimate_font_size(poly: Any, text: str, dpi: float, shape_class: str = "sp
     try:
         features = _formula_features(poly, text)
         char_count = int(features["chars_nonspace"])
-        formula_estimate = _predict_font_size_from_old_work(shape_class, features)
+        formula_estimate = _predict_font_size_from_old_work(shape_class, features, text)
         if formula_estimate:
             formula_size_pt, predicted_lines, formula_source = formula_estimate
             if math.isfinite(formula_size_pt) and formula_size_pt > 0:
@@ -1023,7 +1104,9 @@ def calculate_auto_centering(
             hyphen_width_px = sum(a.advance_px for a in h_atoms) if h_atoms else 0.0
 
             typesetter = ShapeTypesetter(poly, typeset_style, dpi=dpi, hyphen_width_px=hyphen_width_px)
-            use_proportional = class_name in ("oval", "circle", "speech", "thought")
+            layout_profile = _layout_profile_for_shape(class_name)
+            preferred_line_count = _preferred_line_count_for_layout(poly, text, class_name)
+            use_proportional = layout_profile is not None
             if use_proportional:
                 max_char_width = 0.0
                 for a in atoms:
@@ -1035,6 +1118,8 @@ def calculate_auto_centering(
                     start_baseline_y=start_baseline_y,
                     justify=typeset_style.justification,
                     max_char_width=max_char_width,
+                    profile=layout_profile or "oval",
+                    preferred_line_count=preferred_line_count,
                 )
             else:
                 placed_lines = typesetter.layout(

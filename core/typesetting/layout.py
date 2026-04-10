@@ -443,6 +443,7 @@ class ShapeTypesetter:
         justify: Optional[str] = None,
         max_char_width: float = 0.0,
         profile: str = "oval",
+        preferred_line_count: Optional[int] = None,
     ) -> List[PlacedLine]:
         """
         Shape-first proportional text distribution for oval/circle shapes.
@@ -528,6 +529,7 @@ class ShapeTypesetter:
             preprocessed_text=preprocessed_text,
             profile=profile,
             bubble_h=bubble_h,
+            preferred_line_count=preferred_line_count,
         )
 
         if not shape_candidates:
@@ -661,6 +663,7 @@ class ShapeTypesetter:
         preprocessed_text: str = "",
         profile: str = "oval",
         bubble_h: float = 0.0,
+        preferred_line_count: Optional[int] = None,
     ) -> List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
         """
         Build list of valid shaped text distributions.
@@ -694,7 +697,7 @@ class ShapeTypesetter:
                     trial_n, ranges, hyphen_flags, profile, target_ratios,
                     atoms, n, cum_advances, target_aspect_ratio,
                     is_single_word, is_short_sentence, preprocessed_text,
-                    bubble_h, self.leading_px
+                    bubble_h, self.leading_px, preferred_line_count
                 )
 
                 if eval_res:
@@ -887,7 +890,7 @@ class ShapeTypesetter:
         self, trial_n, ranges, hyphen_flags, profile, target_ratios,
         atoms, n, cum_advances, target_aspect_ratio,
         is_single_word, is_short_sentence, preprocessed_text,
-        bubble_h=0.0, leading_px=0.0
+        bubble_h=0.0, leading_px=0.0, preferred_line_count: Optional[int] = None
     ):
         """
         Improved candidate evaluator:
@@ -945,7 +948,21 @@ class ShapeTypesetter:
 
         if profile == "oval" and trial_n > 1:
             if trial_n == 2:
-                if min(line_widths) / max_w < 0.82:
+                min_ratio = 0.82
+                has_single_short_word_line = False
+                for words in line_words:
+                    if len(words) == 1:
+                        token = _normalize_token(words[0])
+                        if token and len(token) <= 4:
+                            has_single_short_word_line = True
+                            break
+                if word_count <= 3 and char_count <= 32 and has_single_short_word_line:
+                    min_ratio = 0.22
+                elif preferred_line_count == 2:
+                    min_ratio = 0.46
+                elif word_count <= 3 or char_count <= 20:
+                    min_ratio = 0.38
+                if min(line_widths) / max_w < min_ratio:
                     return None
             else:
                 mid_r = trial_n // 2
@@ -1144,8 +1161,24 @@ class ShapeTypesetter:
         if "-" in preprocessed_text and word_count >= 3 and char_count >= 18:
             ideal_n = max(ideal_n, 2)
 
+        if preferred_line_count is not None:
+            preferred_line_count = max(1, int(preferred_line_count))
+            if is_background_profile:
+                ideal_n = int(round(ideal_n * 0.20 + preferred_line_count * 0.80))
+            elif is_box_profile:
+                ideal_n = int(round(ideal_n * 0.15 + preferred_line_count * 0.85))
+            else:
+                ideal_n = int(round(ideal_n * 0.10 + preferred_line_count * 0.90))
+            ideal_n = max(1, ideal_n)
+
         score += hyphen_count * 1500.0
         score += abs(trial_n - ideal_n) * (4500.0 if is_background_profile else 5200.0 if is_box_profile else 6000.0)
+
+        if preferred_line_count is not None:
+            miss = abs(trial_n - preferred_line_count)
+            score += miss * (3500.0 if is_background_profile else 4200.0 if is_box_profile else 4800.0)
+            if miss >= 2:
+                score += (miss - 1) * (5000.0 if is_background_profile else 7000.0 if is_box_profile else 8500.0)
 
         if trial_n == 1:
             score -= 2000.0
@@ -1181,6 +1214,13 @@ class ShapeTypesetter:
             tier = 1 if hyphen_count <= 1 else 2
         elif trial_n <= 5:
             tier = 1 if hyphen_count == 0 else 2
+
+        if preferred_line_count is not None:
+            miss = abs(trial_n - preferred_line_count)
+            if miss >= 2:
+                tier = max(tier, 3 if is_background_profile else 4)
+            elif miss == 1 and tier == 1 and (profile == "oval" or is_box_profile):
+                tier = 2
 
         return (tier, score, trial_n, ranges, hyphen_flags)
 
