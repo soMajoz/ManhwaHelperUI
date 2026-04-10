@@ -31,6 +31,12 @@ QPushButton {
     font-size: 13px;
     font-weight: 500;
     min-height: 28px;
+    outline: none;
+}
+
+QPushButton:focus {
+    outline: none;
+    border: 1px solid #1A1A1A;
 }
 
 QPushButton:hover {
@@ -242,6 +248,12 @@ QPushButton#redakt_toggle_btn {
     color: #E0E0E0;
     border: 1px solid #1A1A1A;
     border-radius: 4px;
+    outline: none;
+}
+
+QPushButton#redakt_toggle_btn:focus {
+    outline: none;
+    border: 1px solid #1A1A1A;
 }
 
 QPushButton#redakt_toggle_btn:hover {

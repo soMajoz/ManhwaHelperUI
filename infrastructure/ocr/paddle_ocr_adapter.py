@@ -17,14 +17,15 @@ class PaddleOCRAdapter:
     Обертывает существующую реализацию Paddle OCR.
     """
     
-    def __init__(self, lang: str = 'korean', use_gpu: bool = True):
+    def __init__(self, lang: str = 'korean', use_gpu: bool = True, use_custom_detector: bool = True):
         """
         Args:
             lang: Язык распознавания
             use_gpu: Использовать GPU
+            use_custom_detector: Использовать YOLO детектор (по умолчанию True)
         """
         try:
-            self._ocr_handler = OCRHandler(lang=lang, use_gpu=use_gpu)
+            self._ocr_handler = OCRHandler(lang=lang, use_gpu=use_gpu, use_custom_detector=use_custom_detector)
             self._current_lang = lang
             self._is_initialized = True
         except Exception as e:

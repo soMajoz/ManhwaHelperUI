@@ -8,11 +8,31 @@ Manhwa Helper - Main Entry Point (Refactored v2)
 - DI Container для зависимостей
 - Clean Architecture
 
-Version: 2.0
+Version: 2.1 (Added faulthandler and crash-safe logging)
 """
 
 import sys
 import os
+import faulthandler
+import atexit
+
+# Включаем перехват C-level крашей (Access Violation 0xC0000005)
+# Это создаст файл crash_trace.txt с C-стектрейсом всех потоков в момент падения.
+try:
+    _crash_file = open("crash_trace.txt", "w", encoding="utf-8")
+    faulthandler.enable(file=_crash_file, all_threads=True)
+    
+    # Гарантируем сброс буфера на диск при нормальном выходе
+    def _final_flush():
+        try:
+            _crash_file.flush()
+            os.fsync(_crash_file.fileno())
+        except:
+            pass
+    atexit.register(_final_flush)
+    
+except Exception as e:
+    print(f"[Main] Warning: Could not enable faulthandler: {e}")
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
@@ -66,9 +86,6 @@ def setup_di_container() -> DIContainer:
         print("[DI] ✓ Photoshop Bridge registered")
     except Exception as e:
         print(f"[DI] ✗ Photoshop Bridge failed: {e}")
-        # Fallback: можно зарегистрировать Mock
-        # from tests.mocks import MockPhotoshopBridge
-        # container.register_singleton(IPhotoshopBridge, MockPhotoshopBridge())
     
     # ============================================
     # 2. YOLO DETECTOR (Infrastructure)
@@ -120,7 +137,6 @@ def setup_di_container() -> DIContainer:
         from infrastructure.ocr import LazyOCRProvider
         
         # Создаем lazy wrapper для PaddleOCR
-        # Реальная инициализация произойдет при первом использовании
         lazy_paddle = LazyOCRProvider(
             provider_factory=lambda: OCRFactory.create_multi(['paddle'], lang='korean', use_gpu=True)[0],
             provider_name="PaddleOCR"
@@ -153,7 +169,7 @@ def setup_di_container() -> DIContainer:
         export_service = ExportService(
             photoshop_bridge=container.resolve(IPhotoshopBridge),
             repository=container.resolve(IBubbleRepository),
-            preset_manager=PresetManager()  # Передаем менеджер пресетов
+            preset_manager=PresetManager()
         )
         container.register_singleton(ExportService, export_service)
         print("[DI] ✓ Export Service registered (with PresetManager)")
@@ -175,7 +191,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Manhwa Helper")
     app.setOrganizationName("ManhwaHelper")
-    # Закрыть Perplexity MCP (один браузер) при выходе из приложения
+    
     try:
         from utils.perplexity_client import shutdown_perplexity
         app.aboutToQuit.connect(shutdown_perplexity)

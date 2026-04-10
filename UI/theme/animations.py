@@ -72,6 +72,11 @@ class AnimatedHoverButton(QPushButton):
                 padding: 6px 12px;
                 font-size: 13px;
                 min-height: 28px;
+                outline: none;
+            }}
+            QPushButton:focus {{
+                outline: none;
+                border: 1px solid {self._border};
             }}
             QPushButton:disabled {{
                 background-color: #2A2A2A;
@@ -148,6 +153,10 @@ class ScanPulseAnimation(QObject):
                 padding: 6px 12px;
                 font-size: 13px;
                 min-height: 28px;
+                outline: none;
+            }}
+            QPushButton#scan_button:focus {{
+                outline: none;
             }}
         """)
 

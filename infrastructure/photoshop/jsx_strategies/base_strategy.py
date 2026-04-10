@@ -16,14 +16,16 @@ class IJSXBlockStrategy(Protocol):
     
     def generate(self, data: Any, dpi_ratio: float = 1.0) -> str:
         """
-        Генерирует JSX код для конкретного эффекта
+        Генерирует JSX код для конкретного эффекта.
+        Код должен предполагать наличие переменной `layerEffects` (ActionDescriptor)
+        и добавлять в нее настройки эффекта.
         
         Args:
             data: Данные для генерации (BubbleData или TextStyle)
             dpi_ratio: Коэффициент DPI для конвертации
             
         Returns:
-            JSX код блока
+            JSX код блока (без executeAction)
         """
         ...
     

@@ -36,23 +36,10 @@ class StrokeBlockStrategy:
         
         return f"""
         // === STROKE EFFECT ===
-        // Select the created layer
-        doc.activeLayer = textLayer;
-        
-        var strokeMainDesc = new ActionDescriptor();
-        var strokeRef = new ActionReference();
-        strokeRef.putProperty(stringIDToTypeID("property"), stringIDToTypeID("layerEffects"));
-        strokeRef.putEnumerated(stringIDToTypeID("layer"), stringIDToTypeID("ordinal"), stringIDToTypeID("targetEnum"));
-        strokeMainDesc.putReference(stringIDToTypeID("null"), strokeRef);
-        
-        var layerEffects = new ActionDescriptor();
-        layerEffects.putUnitDouble(stringIDToTypeID("scale"), stringIDToTypeID("percentUnit"), 100.0);
-        
         var frameFXDesc = new ActionDescriptor();
         frameFXDesc.putBoolean(stringIDToTypeID("enabled"), true);
-        // Конвертируем размер из пикселей в points через ratio (как в старой версии)
-        var stroke_width_pt = {stroke_width_px:.2f} * ratio;
-        frameFXDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pointsUnit"), stroke_width_pt);
+        // Используем pixelsUnit напрямую без ratio для абсолютного размера в пикселях
+        frameFXDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), {stroke_width_px:.2f});
         frameFXDesc.putInteger(stringIDToTypeID("opacity"), {int(data.stroke_opacity)});
         frameFXDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
         
@@ -63,7 +50,4 @@ class StrokeBlockStrategy:
         frameFXDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), strokeColorDesc);
         
         layerEffects.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), frameFXDesc);
-        strokeMainDesc.putObject(stringIDToTypeID("to"), stringIDToTypeID("layerEffects"), layerEffects);
-        
-        executeAction(stringIDToTypeID("set"), strokeMainDesc, DialogModes.NO);
         """.strip()

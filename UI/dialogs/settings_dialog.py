@@ -23,8 +23,10 @@ class AppSettings:
     """Настройки приложения."""
     # Категория: Текст
     thought_color_priority: bool = False  # Приоритет цвета мыслей из конфига над детекцией стилей
+    filter_logos: bool = False  # Фильтровать классы logo/logo_end из детекции
     # Категория: Разработчик
     redakt_erase_modifier: str = "Shift"  # Комбинация для «бинд + ЛКМ — помечать строки красным» (любая, напр. Shift, Ctrl+Alt)
+    export_psd_debug_txt: bool = True  # Создавать .txt debug-файлы рядом с PSD при PSD Folder export
 
     @classmethod
     def load(cls, path: Optional[str] = None) -> "AppSettings":
@@ -288,6 +290,16 @@ class SettingsDialog(QDialog):
             self.chk_thought_priority
         )
 
+        self.chk_filter_logos = QCheckBox()
+        self.chk_filter_logos.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.chk_filter_logos.setToolTip(
+            "Если включено, баблы с классами 'logo' и 'logo_end' будут игнорироваться."
+        )
+        group_layout.addRow(
+            "Скрывать логотипы (logo, logo_end):",
+            self.chk_filter_logos
+        )
+
         page_layout.addWidget(group)
         page_layout.addStretch()
 
@@ -316,6 +328,20 @@ class SettingsDialog(QDialog):
         )
         page_layout.addWidget(group_binds)
 
+        group_export = QGroupBox("PSD Export")
+        group_export_layout = QFormLayout(group_export)
+        self.chk_export_psd_debug_txt = QCheckBox()
+        self.chk_export_psd_debug_txt.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.chk_export_psd_debug_txt.setToolTip(
+            "Если включено, при Export to PSD рядом с каждым PSD будет сохраняться debug TXT "
+            "с координатами и рассчитанными параметрами текста."
+        )
+        group_export_layout.addRow(
+            "Создавать отладочные TXT при Export PSD:",
+            self.chk_export_psd_debug_txt,
+        )
+        page_layout.addWidget(group_export)
+
         # Кнопка открыть Style Calibration
         self.btn_open_style_calibration = QPushButton("Открыть Style Calibration (Debug)")
         self.btn_open_style_calibration.setToolTip("Калибровка детектора стилей YOLO-seg без перезапуска приложения.")
@@ -334,8 +360,10 @@ class SettingsDialog(QDialog):
     def _load_values(self):
         """Загрузить значения из settings в UI."""
         self.chk_thought_priority.setChecked(self.settings.thought_color_priority)
+        self.chk_filter_logos.setChecked(getattr(self.settings, "filter_logos", False))
         seq_str = getattr(self.settings, "redakt_erase_modifier", "Shift") or "Shift"
         self.key_sequence_redakt_erase.setKeySequenceString(seq_str)
+        self.chk_export_psd_debug_txt.setChecked(getattr(self.settings, "export_psd_debug_txt", True))
 
         # Выбрать первую категорию
         if self.category_list.count() > 0:
@@ -348,7 +376,9 @@ class SettingsDialog(QDialog):
     def _on_accept(self):
         """Сохранить настройки и закрыть."""
         self.settings.thought_color_priority = self.chk_thought_priority.isChecked()
+        self.settings.filter_logos = self.chk_filter_logos.isChecked()
         self.settings.redakt_erase_modifier = self.key_sequence_redakt_erase.keySequenceString()
+        self.settings.export_psd_debug_txt = self.chk_export_psd_debug_txt.isChecked()
         self.settings.save()
         self.settings_changed.emit(self.settings)
         self.accept()

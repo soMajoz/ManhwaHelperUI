@@ -45,6 +45,10 @@ class IDetector(Protocol):
         """Установить порог уверенности (0.0 - 1.0)"""
         ...
 
+    def set_filter_logos(self, enabled: bool) -> None:
+        """Включить/выключить фильтрацию логотипов"""
+        ...
+
 
 class DetectionException(Exception):
     """Базовое исключение для ошибок детекции"""

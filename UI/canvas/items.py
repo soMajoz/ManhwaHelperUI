@@ -1,5 +1,5 @@
 from PyQt6.QtWidgets import QGraphicsRectItem, QGraphicsItem, QGraphicsSimpleTextItem, QGraphicsDropShadowEffect, QMenu
-from PyQt6.QtGui import QPen, QColor, QFont, QBrush, QAction
+from PyQt6.QtGui import QPen, QColor, QFont, QBrush, QAction, QPainter
 from PyQt6.QtCore import Qt
 
 from .consts import CLASS_COLORS, CLASS_NAMES, HANDLE_SIZE, SCREEN_HIT_MARGIN
@@ -30,6 +30,69 @@ class BubbleItem(QGraphicsRectItem):
         self.start_rect = None
         self.start_mouse_pos = None
 
+    def update_data(self, new_data):
+        """
+        Хирургическое обновление данных бабла без пересоздания объекта.
+        Fix (0xC0000005): не трогаем C++ объект, если не нужно.
+        """
+        current_data = self.bubble_data
+        changed_geom = (current_data.x != new_data.x or
+                        current_data.y != new_data.y or
+                        current_data.w != new_data.w or
+                        current_data.h != new_data.h)
+
+        changed_class = (self.cls_id != new_data.class_id)
+        changed_text = (current_data.text_content != new_data.text_content or
+                        current_data.confidence != new_data.confidence)
+        self.bubble_data = new_data
+
+        if changed_geom:
+            self.prepareGeometryChange()
+            self.setRect(new_data.x, new_data.y, new_data.w, new_data.h)
+            self.update_visual_handles_pos()
+            self.update_label_pos()
+
+        if changed_class:
+            self.set_class(int(new_data.class_id))
+        else:
+            self.cls_id = int(new_data.class_id)
+
+        if changed_text:
+            name = CLASS_NAMES.get(self.cls_id, str(self.cls_id))
+            self.label_item.setText(f"{name} {self.bubble_data.confidence:.2f}")
+
+        if changed_geom or changed_class or changed_text:
+            self.update()
+
+    def paint(self, painter, option, widget=None):
+        super().paint(painter, option, widget)
+
+        rect = self.rect()
+        if rect.width() < 10 or rect.height() < 10:
+            return
+
+        cross_size = max(6.0, min(rect.width(), rect.height()) * 0.12)
+        center = rect.center()
+        cross_pen = QPen(self.pen().color().lighter(170), 1)
+        cross_pen.setCosmetic(True)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setPen(cross_pen)
+        painter.drawLine(
+            int(center.x() - cross_size),
+            int(center.y()),
+            int(center.x() + cross_size),
+            int(center.y()),
+        )
+        painter.drawLine(
+            int(center.x()),
+            int(center.y() - cross_size),
+            int(center.x()),
+            int(center.y() + cross_size),
+        )
+        painter.restore()
+
     def _setup_label(self):
         name = CLASS_NAMES.get(self.cls_id, str(self.cls_id))
         self.label_item = QGraphicsSimpleTextItem(f"{name} {self.bubble_data.confidence:.2f}", self)
@@ -39,12 +102,17 @@ class BubbleItem(QGraphicsRectItem):
         self.label_item.setBrush(QBrush(Qt.GlobalColor.white))
 
         glow = QGraphicsDropShadowEffect()
-        glow.setBlurRadius(10)
+        glow.setBlurRadius(6)
         glow.setColor(QColor("#00FFFF"))
         glow.setOffset(0, 0)
-        self.label_item.setGraphicsEffect(glow)
+        # FIX: НЕ применяем эффект сразу. Qt забирает ownership при setGraphicsEffect(),
+        # и вызов setGraphicsEffect(None) УДАЛЯЕТ C++ объект, делая сохранённую ссылку
+        # dangling pointer. Поэтому создаём новый экземпляр эффекта на каждый hover enter.
+        # Здесь только сохраняем параметры через первый объект (уже не reusable).
+        del glow  # этот объект нам не нужен — параметры захардкожены в hoverEnterEvent
         self.label_item.setVisible(False)
         self.current_scale = 1.0
+
 
     def update_label_scale(self, view_scale):
         """Обновляет масштаб текста, чтобы он оставался читаемым при зуме"""
@@ -68,6 +136,12 @@ class BubbleItem(QGraphicsRectItem):
 
     def set_class(self, cls_id):
         self.cls_id = cls_id
+        
+        # Update underlying data model immediately
+        if self.bubble_data:
+            self.bubble_data.class_id = cls_id
+            self.bubble_data.class_name = CLASS_NAMES.get(cls_id, str(cls_id))
+
         color = CLASS_COLORS.get(cls_id, QColor("#FFFFFF"))
         pen = QPen(color)
         pen.setWidth(1)
@@ -222,8 +296,17 @@ class BubbleItem(QGraphicsRectItem):
         if self.view.selected_bubble and self.view.selected_bubble != self: return
         self.view.setDragMode(self.view.DragMode.NoDrag)
         if not self.isSelected():
+            # FIX: создаём НОВЫЙ экземпляр эффекта на каждый hover.
+            # Qt забирает ownership при setGraphicsEffect() и удаляет объект при 
+            # setGraphicsEffect(None), поэтому нельзя переиспользовать один экземпляр.
+            glow = QGraphicsDropShadowEffect()
+            glow.setBlurRadius(6)
+            glow.setColor(QColor("#00FFFF"))
+            glow.setOffset(0, 0)
+            self.label_item.setGraphicsEffect(glow)
             self.label_item.setVisible(True)
-            self.view.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 200)))
+            if self.view.dimmer_item is not None:  # FIX: guard against None (0xC0000005)
+                self.view.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 200)))
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
@@ -232,7 +315,11 @@ class BubbleItem(QGraphicsRectItem):
         self.view.setDragMode(self.view.DragMode.ScrollHandDrag)
         if not self.isSelected():
             self.label_item.setVisible(False)
-            self.view.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 150)))
+            # FIX: снимаем эффект при скрытии label, чтобы Qt сразу освободил
+            # GPU-буфер блюра и не держал его для 178 невидимых элементов.
+            self.label_item.setGraphicsEffect(None)
+            if self.view.dimmer_item is not None:  # FIX: guard against None (0xC0000005)
+                self.view.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 150)))
         super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event):

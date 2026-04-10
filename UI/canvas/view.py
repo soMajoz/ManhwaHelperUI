@@ -1,8 +1,15 @@
-from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
+from PyQt6.QtWidgets import (
+    QGraphicsView,
+    QGraphicsScene,
+    QGraphicsRectItem,
+    QGraphicsPixmapItem,
+    QGraphicsLineItem,
+)
 from PyQt6.QtGui import QPainter, QBrush, QColor, QPen, QKeySequence, QUndoStack, QPixmap, QPainterPath, QWheelEvent, \
     QImageReader
-from PyQt6.QtCore import Qt, QRectF, QRect, QPoint
+from PyQt6.QtCore import Qt, QRectF, QRect, QPoint, QTimer
 import os
+from PyQt6 import sip
 import cv2
 import numpy as np
 
@@ -12,6 +19,10 @@ from .items import BubbleItem
 from .commands import DeleteBubbleCommand, CreateBubbleCommand
 from utils.image_utils import save_training_crop
 from PIL import Image, ImageQt
+
+# Объединённый скан главы может превышать дефолтный лимит PIL (89M px).
+# Канвас работает только с доверенными файлами, поэтому ограничение снимаем.
+Image.MAX_IMAGE_PIXELS = None
 
 
 class EditorCanvas(QGraphicsView):
@@ -27,8 +38,10 @@ class EditorCanvas(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        # Полная перерисовка viewport при любом обновлении — убирает «призраки» удалённых детекций при зуме
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        # FIX: SmartViewportUpdate — Qt перерисовывает только изменившиеся регионы.
+        # FullViewportUpdate вызывал перерисовку всего viewport при each scroll-тике, что
+        # с 178 баблами + QGraphicsDropShadowEffect давало 15-секундные заморозки.
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
 
         self.image_item = None
         self.dimmer_item = None
@@ -41,7 +54,22 @@ class EditorCanvas(QGraphicsView):
         self.view_press_pos = None
 
         self.temp_rect_item = None
+        self.temp_horizontal_guide = None
+        self.temp_vertical_guide = None
         self.create_start_pos = None
+
+        # FIX: Дебаунс-таймер для refresh_dimmer_state.
+        # Пересчёт QPainterPath с 178 субтракциями — O(N) тяжёлая операция.
+        # При быстрой прокрутке/ховере она вызывалась десятки раз в секунду → заморозка 15с → краш.
+        # Таймер откладывает пересчёт на 120ms после последнего вызова.
+        self._dimmer_timer = QTimer(self)
+        self._dimmer_timer.setSingleShot(True)
+        self._dimmer_timer.setInterval(120)
+        self._dimmer_timer.timeout.connect(self._do_refresh_dimmer)
+        
+        # ID-based tracking for surgical updates (0xC0000005 Fix)
+        # Mapping: {bubble_id: BubbleItem}
+        self._bubble_items = {}
         
         # Callbacks для синхронизации с repository (для зарефакторенной версии)
         self.on_bubble_deleted_callback = None
@@ -63,11 +91,8 @@ class EditorCanvas(QGraphicsView):
         self.current_tool = mode
 
         # Сбрасываем выделение при смене инструмента
-        if self.selected_bubble:
-            self.selected_bubble.set_editing(False)
-            self.selected_bubble.setSelected(False)
-            self.selected_bubble = None
-            self.reset_interactive_mode()
+        self.clear_current_selection()
+        self._clear_create_preview()
 
         # === FIX: Проверка на существование dimmer_item ===
         if self.dimmer_item is None:
@@ -79,29 +104,37 @@ class EditorCanvas(QGraphicsView):
         if mode == ToolMode.VIEW:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             # Fix: View mode now shows dimmer and allows selection (read-only)
-            if self.dimmer_item: self.dimmer_item.setVisible(True)
+            if self.dimmer_item: self.dimmer_item.setVisible(False)
             self.refresh_dimmer_state()
-            for b in self.current_bubbles: b.set_interactive(True)
+            for b in self.current_bubbles:
+                if not sip.isdeleted(b):
+                    b.set_interactive(True)
 
         elif mode == ToolMode.EDIT:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             if self.dimmer_item: self.dimmer_item.setVisible(True)
             self.refresh_dimmer_state()
-            for b in self.current_bubbles: b.set_interactive(True)
+            for b in self.current_bubbles:
+                if not sip.isdeleted(b):
+                    b.set_interactive(True)
 
         elif mode == ToolMode.CREATE:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-            if self.dimmer_item: self.dimmer_item.setVisible(True)
+            if self.dimmer_item: self.dimmer_item.setVisible(False)
             self.refresh_dimmer_state()
-            for b in self.current_bubbles: b.set_interactive(False)
+            for b in self.current_bubbles:
+                if not sip.isdeleted(b):
+                    b.set_interactive(False)
 
         elif mode == ToolMode.SNIPER:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
             if self.dimmer_item: self.dimmer_item.setVisible(False)
             self.refresh_dimmer_state()
-            for b in self.current_bubbles: b.set_interactive(False)
+            for b in self.current_bubbles:
+                if not sip.isdeleted(b):
+                    b.set_interactive(False)
 
     def load_image(self, image_path):
         self.scene.clear()
@@ -181,6 +214,56 @@ class EditorCanvas(QGraphicsView):
         self.scene.addItem(self.dimmer_item)
 
         self.set_tool(self.current_tool)
+        self._reset_view_to_loaded_image(scene_rect)
+
+    def load_preview_from_path(self, image_path: str):
+        """
+        Fast load of a preview image (no chunking, just display).
+        Does NOT clear bubbles or undo stack (assuming ViewModel handles that).
+        """
+        if not os.path.exists(image_path):
+            return
+
+        # 1. Load Pixmap
+        pixmap = QPixmap(image_path)
+        if pixmap.isNull():
+            return
+
+        # 2. Add to scene if not already there or replace existing
+        if self.image_item:
+            self.scene.removeItem(self.image_item)
+            self.image_item = None
+            
+        self.image_item = QGraphicsPixmapItem(pixmap)
+        self.image_item.setZValue(0)
+        self.scene.addItem(self.image_item)
+        
+        # 3. Update scene rect to match preview size
+        w = pixmap.width()
+        h = pixmap.height()
+        
+        margin = 3000
+        scene_rect = QRectF(0, 0, w, h)
+        self.scene.setSceneRect(scene_rect.adjusted(-margin, -margin, margin, margin))
+        
+        # 4. Update dimmer
+        if self.dimmer_item:
+            self.dimmer_item.setRect(scene_rect)
+            self.refresh_dimmer_state()
+            
+        # 5. Reset camera to fit
+        self._reset_view_to_loaded_image(scene_rect)
+
+    def _reset_view_to_loaded_image(self, image_rect: QRectF):
+        """Reset view transform/scroll so a newly loaded image is immediately visible."""
+        if image_rect.isNull() or image_rect.isEmpty():
+            return
+
+        # Drop stale zoom/pan from previous document before fitting the new one.
+        self.resetTransform()
+        self.centerOn(image_rect.center())
+        self.fitInView(image_rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
 
     def clear_canvas(self):
         """
@@ -190,54 +273,148 @@ class EditorCanvas(QGraphicsView):
         self.scene.clear()
         self.undo_stack.clear()
         self.current_bubbles = []
+        self._bubble_items = {}
         self.selected_bubble = None
         self.image_item = None
         self.dimmer_item = None
         self.current_image_path = None
 
+    def clear_bubbles_only(self):
+        """
+        Убрать только баблы со сцены, оставив изображение нетронутым.
+        Используется в PSD Folder Mode: изображение огромное и не нужно перезагружать.
+        """
+        file_debug_log = None
+        try:
+            from utils.debug_log import debug_log as file_debug_log
+        except Exception:
+            pass
+        if file_debug_log is not None:
+            try:
+                file_debug_log(
+                    "Canvas.clear_bubbles_only",
+                    f"entry current_bubbles={len(self.current_bubbles)}"
+                )
+            except Exception:
+                pass
+
+        # FIX (0xC0000005): Сначала очищаем списки в Python
+        old_bubbles = self.current_bubbles[:]
+        self.current_bubbles = []
+        self._bubble_items = {}
+        self.selected_bubble = None
+        
+        for item in old_bubbles:
+            if not sip.isdeleted(item):
+                self.scene.removeItem(item)
+            
+        self.undo_stack.clear()
+        if self.dimmer_item:
+            self.dimmer_item.setVisible(False)
+
+        if file_debug_log is not None:
+            try:
+                file_debug_log(
+                    "Canvas.clear_bubbles_only",
+                    "exit current_bubbles=0"
+                )
+            except Exception:
+                pass
+
     def set_bubbles(self, bubbles, image_path=None):
         """
         Установить bubbles на canvas (для интеграции с ViewModel).
-        Загружает изображение (если указан путь) и добавляет bubbles.
-        
-        Args:
-            bubbles: Список BubbleData объектов
-            image_path: Путь к изображению (опционально, если уже загружено)
+        Загружает изображение (если указан путь) и синхронизирует bubbles.
         """
-        # Загрузить / обновить изображение, если указан путь.
-        # ВАЖНО: всегда перезагружаем, даже если путь тот же (temp_scan.png),
-        # иначе новые сканы будут "наклеиваться" поверх старого изображения.
         if image_path:
             self.load_image(image_path)
         
-        # Добавить bubbles
-        if bubbles:
-            self.add_boxes(bubbles)
-    
-    def add_boxes(self, bubbles):
-        """Добавляет список баблов на сцену"""
-        
+        # Хирургическая синхронизация (0xC0000005 Fix)
+        # Вместо clear() + add(), обновляем только то, что изменилось.
+        self.sync_bubbles(bubbles)
+
+    def sync_bubbles(self, bubbles):
+        """Хирургическое обновление баблов на сцене."""
+        file_debug_log = None
+        try:
+            from utils.debug_log import debug_log as file_debug_log
+        except Exception:
+            pass
+            
         current_view_scale = self.transform().m11()
+        new_bubbles_data = {b.id: b for b in bubbles}
         
-        for b in bubbles:
-            item = BubbleItem(b, self)
+        old_ids = set(self._bubble_items.keys())
+        new_ids = set(new_bubbles_data.keys())
+        
+        # 1. Удаление (те, что были, но их нет в новом списке)
+        removed_ids = old_ids - new_ids
+        for rid in removed_ids:
+            item = self._bubble_items.pop(rid)
+            if item in self.current_bubbles:
+                self.current_bubbles.remove(item)
+            if not sip.isdeleted(item):
+                self.scene.removeItem(item)
+            # Python GC удалит объект item
+            
+        # 2. Обновление (те, что остались)
+        updated_ids = old_ids & new_ids
+        for uid in updated_ids:
+            item = self._bubble_items[uid]
+            if not sip.isdeleted(item):
+                item.update_data(new_bubbles_data[uid])
+                
+        # 3. Добавление (новые)
+        added_ids = new_ids - old_ids
+        for aid in added_ids:
+            b_data = new_bubbles_data[aid]
+            item = BubbleItem(b_data, self)
             item.setZValue(10)
             self.scene.addItem(item)
-            
-            # Сразу применяем масштаб текста
             item.update_label_scale(current_view_scale)
             
+            self._bubble_items[aid] = item
             self.current_bubbles.append(item)
-        self.refresh_dimmer_state()
+            
+        self.refresh_dimmer_state(immediate=True)
+        
+        if file_debug_log:
+            file_debug_log("Canvas.sync_bubbles", f"Sync: -{len(removed_ids)} ~{len(updated_ids)} +{len(added_ids)}")
+
+    def add_boxes(self, bubbles):
+        """
+        Добавляет список баблов на сцену.
+        Теперь использует sync_bubbles для поддержания консистентности.
+        """
+        all_bubbles = []
+        # Собираем текущие данные
+        for item in self.current_bubbles:
+            if not sip.isdeleted(item) and hasattr(item, 'bubble_data'):
+                all_bubbles.append(item.bubble_data)
+        
+        # Добавляем новые
+        all_bubbles.extend(bubbles)
+        self.sync_bubbles(all_bubbles)
+    
 
     def get_bubble_global_rect(self, bubble_id: int):
         """Возвращает QRect бабла в глобальных координатах экрана (для линий к панели редакта)."""
         for item in self.current_bubbles:
             if hasattr(item, 'bubble_data') and item.bubble_data.id == bubble_id:
-                r = item.mapRectToScene(item.rect())
-                view_rect = self.mapFromScene(r).boundingRect()
-                top_left = self.mapToGlobal(QPoint(int(view_rect.left()), int(view_rect.top())))
-                return QRect(top_left.x(), top_left.y(), int(view_rect.width()), int(view_rect.height()))
+                # FIX (0xC0000005): Проверяем, что элемент всё ещё на сцене и не удалён в C++, 
+                # чтобы не крашиться при попытке получить rect() удалённого элемента.
+                if sip.isdeleted(item):
+                    continue
+                if item.scene() != self.scene:
+                    continue
+                try:
+                    r = item.mapRectToScene(item.rect())
+                    view_rect = self.mapFromScene(r).boundingRect()
+                    top_left = self.mapToGlobal(QPoint(int(view_rect.left()), int(view_rect.top())))
+                    return QRect(top_left.x(), top_left.y(), int(view_rect.width()), int(view_rect.height()))
+                except (RuntimeError, AttributeError):
+                    # C++ object can be deleted or access failed
+                    return None
         return None
 
     # --- НОВЫЙ МЕТОД: Обновление текста бабла (для ручной правки) ---
@@ -276,15 +453,33 @@ class EditorCanvas(QGraphicsView):
             try:
                 from utils.dataset_utils import get_dataset_saver
                 import os
-                import cv2
+                try:
+                    from utils.debug_log import debug_log
+                except Exception:
+                    debug_log = None
                 
                 if self.current_image_path and os.path.exists(self.current_image_path):
                     saver = get_dataset_saver()
                     orig_name = os.path.splitext(os.path.basename(self.current_image_path))[0]
-                    full_img = cv2.imread(self.current_image_path)
-                    if full_img is not None:
-                        saver.save_detection(full_img, item.bubble_data, orig_name, reason="context_menu_delete")
-                        print(f"[Canvas] Saved deleted detection {item.bubble_data.id} to dataset")
+                    saver.save_detection_from_path_async(
+                        self.current_image_path,
+                        item.bubble_data,
+                        orig_name,
+                        reason="context_menu_delete",
+                    )
+                    print(f"[Canvas] Queued deleted detection {item.bubble_data.id} for dataset save")
+                    if debug_log is not None:
+                        try:
+                            b = item.bubble_data
+                            debug_log(
+                                "Canvas.delete_bubble",
+                                f"queued_to_dataset id={getattr(b, 'id', None)} class={getattr(b, 'class_name', '?')} "
+                                f"rect=({getattr(b, 'x', '?')},{getattr(b, 'y', '?')},"
+                                f"{getattr(b, 'w', '?')},{getattr(b, 'h', '?')}) "
+                                f"image={self.current_image_path}"
+                            )
+                        except Exception:
+                            pass
             except Exception as e:
                 print(f"[Canvas] Failed to save deleted detection: {e}")
         
@@ -294,6 +489,11 @@ class EditorCanvas(QGraphicsView):
         else:
             if item in self.current_bubbles: 
                 self.current_bubbles.remove(item)
+            
+            if hasattr(item, 'bubble_data'):
+                bid = item.bubble_data.id
+                if bid in self._bubble_items:
+                    del self._bubble_items[bid]
             
             # Инвалидируем область до удаления (пока item ещё в сцене), чтобы убрать «призрак» при зуме
             try:
@@ -321,12 +521,41 @@ class EditorCanvas(QGraphicsView):
 
     def reset_interactive_mode(self):
         for b in self.current_bubbles:
-            b.set_interactive(True)
-            b.setOpacity(1.0)
+            if not sip.isdeleted(b):
+                b.set_interactive(True)
+                b.setOpacity(1.0)
 
-    def refresh_dimmer_state(self):
-        if not self.dimmer_item: return
-        if self.current_tool == ToolMode.SNIPER:
+    def refresh_dimmer_state(self, immediate: bool = False):
+        """Запланировать обновление диммера.
+
+        FIX (заморозка + краш): дебаунс 120ms предотвращает O(N)
+        пересчёт при быстром hover/scroll.
+
+        Args:
+            immediate: если True — пересчитать сорцу. Использовать
+            при удалении/добавлении бабла, чтобы не было призраков.
+        """
+        if not self.dimmer_item:
+            return
+        if immediate:
+            self._dimmer_timer.stop()
+            self._do_refresh_dimmer()
+        else:
+            self._dimmer_timer.start()
+
+    def _do_refresh_dimmer(self):
+        """Обновление состояния диммера.
+
+        FIX (0xC0000005): использует OddEvenFill вместо subtracted().
+        - subtracted() × N = экспоненциальный рост сложности пути → краш
+        - addRect() × N + OddEvenFill = O(N) сегментов, никаких boolean operations.
+          OddEvenFill: область покрытая чётным числом контуров = прозрачная.
+          Внешний rect (сцена) + bubble rect = 2 слоя = прозрачно (дыра в диммере).
+          Только внешний rect = 1 слой = залито цветом (диммер).
+        """
+        if not self.dimmer_item:
+            return
+        if self.current_tool == ToolMode.SNIPER or self.current_tool == ToolMode.CREATE:
             self.dimmer_item.setVisible(False)
             return
         else:
@@ -336,16 +565,22 @@ class EditorCanvas(QGraphicsView):
             self.dimmer_item.setVisible(False)
             return
 
-        final_path = QPainterPath()
-        final_path.addRect(self.scene.sceneRect())
-
+        # Подход: собираем все баблы в один path (WindingFill = настоящий union),
+        # затем ONE вызов subtracted() — в отличие от оригинального N вызовов.
+        # Сложность: O(N) вершин в bubble_union, O(1) boolean операций.
+        # scene_path всегда простой rect → единственный subtracted() O(N).
+        bubble_union = QPainterPath()
+        bubble_union.setFillRule(Qt.FillRule.WindingFill)  # правильный union для перекрытий
         for item in self.current_bubbles:
-            if item.scene() == self.scene:
-                bubble_path = QPainterPath()
-                bubble_path.addRect(item.mapRectToScene(item.rect()))
-                final_path = final_path.subtracted(bubble_path)
+            if not sip.isdeleted(item) and item.scene() == self.scene:
+                bubble_union.addRect(item.mapRectToScene(item.boundingRect()))
+
+        scene_path = QPainterPath()
+        scene_path.addRect(self.scene.sceneRect())
+        final_path = scene_path.subtracted(bubble_union)  # ОДИН вызов, не N
 
         if isinstance(self.dimmer_item, QGraphicsRectItem):
+            # Первый запуск: заменяем QGraphicsRectItem на QGraphicsPathItem
             self.scene.removeItem(self.dimmer_item)
             self.dimmer_item = self.scene.addPath(final_path)
             self.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 150)))
@@ -354,6 +589,8 @@ class EditorCanvas(QGraphicsView):
             self.dimmer_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         else:
             self.dimmer_item.setPath(final_path)
+
+
 
     def on_item_clicked(self, item):
         if self.current_tool != ToolMode.EDIT and self.current_tool != ToolMode.VIEW: return
@@ -374,19 +611,73 @@ class EditorCanvas(QGraphicsView):
             self.selected_bubble.set_editing(False)
 
         for b in self.current_bubbles:
-            if b != item:
+            if not sip.isdeleted(b) and b != item:
                 b.set_interactive(False)
                 b.setOpacity(0.3)
 
         self.refresh_dimmer_state()
 
+    def clear_current_selection(self):
+        """Снять текущее выделение bubble и вернуть сцену в обычный режим."""
+        if not self.selected_bubble:
+            return
+        self.selected_bubble.set_editing(False)
+        self.selected_bubble.setSelected(False)
+        self.selected_bubble = None
+        self.reset_interactive_mode()
+        self.refresh_dimmer_state()
+
+    def _clear_create_preview(self):
+        for attr in ("temp_rect_item", "temp_horizontal_guide", "temp_vertical_guide"):
+            item = getattr(self, attr, None)
+            if item is None:
+                continue
+            try:
+                self.scene.removeItem(item)
+            except Exception:
+                pass
+            setattr(self, attr, None)
+
+    def _update_create_guides(self, scene_pos):
+        scene_rect = self.scene.sceneRect()
+        if self.temp_horizontal_guide is None:
+            pen = QPen(QColor("#6EE7B7"), 1, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            self.temp_horizontal_guide = QGraphicsLineItem()
+            self.temp_horizontal_guide.setPen(pen)
+            self.temp_horizontal_guide.setZValue(19)
+            self.scene.addItem(self.temp_horizontal_guide)
+        if self.temp_vertical_guide is None:
+            pen = QPen(QColor("#6EE7B7"), 1, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            self.temp_vertical_guide = QGraphicsLineItem()
+            self.temp_vertical_guide.setPen(pen)
+            self.temp_vertical_guide.setZValue(19)
+            self.scene.addItem(self.temp_vertical_guide)
+
+        self.temp_horizontal_guide.setLine(
+            scene_rect.left(),
+            scene_pos.y(),
+            scene_rect.right(),
+            scene_pos.y(),
+        )
+        self.temp_vertical_guide.setLine(
+            scene_pos.x(),
+            scene_rect.top(),
+            scene_pos.x(),
+            scene_rect.bottom(),
+        )
+
     def mousePressEvent(self, event):
         if self.current_tool == ToolMode.CREATE and event.button() == Qt.MouseButton.LeftButton:
             self.create_start_pos = self.mapToScene(event.pos())
             self.temp_rect_item = QGraphicsRectItem()
-            self.temp_rect_item.setPen(QPen(Qt.GlobalColor.green, 2, Qt.PenStyle.DashLine))
+            rect_pen = QPen(QColor("#34D399"), 2, Qt.PenStyle.DashLine)
+            rect_pen.setCosmetic(True)
+            self.temp_rect_item.setPen(rect_pen)
             self.temp_rect_item.setZValue(20)
             self.scene.addItem(self.temp_rect_item)
+            self._update_create_guides(self.create_start_pos)
         
         # ФИКС: Снятие выделения при клике вне детекций
         if event.button() == Qt.MouseButton.LeftButton:
@@ -399,11 +690,7 @@ class EditorCanvas(QGraphicsView):
                 from UI.canvas.items import BubbleItem
                 if not isinstance(item_at_pos, BubbleItem) and self.selected_bubble:
                     # Снимаем выделение
-                    self.selected_bubble.set_editing(False)
-                    self.selected_bubble.setSelected(False)
-                    self.selected_bubble = None
-                    self.reset_interactive_mode()
-                    self.refresh_dimmer_state()
+                    self.clear_current_selection()
 
         self.view_press_pos = event.pos()
         super().mousePressEvent(event)
@@ -413,6 +700,7 @@ class EditorCanvas(QGraphicsView):
             curr_pos = self.mapToScene(event.pos())
             rect = QRectF(self.create_start_pos, curr_pos).normalized()
             self.temp_rect_item.setRect(rect)
+            self._update_create_guides(curr_pos)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -427,8 +715,7 @@ class EditorCanvas(QGraphicsView):
 
         if self.current_tool == ToolMode.CREATE and self.temp_rect_item:
             rect = self.temp_rect_item.rect()
-            self.scene.removeItem(self.temp_rect_item)
-            self.temp_rect_item = None
+            self._clear_create_preview()
             if rect.width() > 10 and rect.height() > 10:
                 # Показываем диалог выбора типа бабла
                 from UI.dialogs import ClassSelectionDialog
@@ -444,28 +731,66 @@ class EditorCanvas(QGraphicsView):
             if dist < 5:
                 item = self.itemAt(event.pos())
                 if not item or item == self.dimmer_item or item == self.image_item:
-                    if self.selected_bubble:
-                        self.selected_bubble.set_editing(False)
-                        self.selected_bubble = None
-                        self.reset_interactive_mode()
-                        self.refresh_dimmer_state()
+                    self.clear_current_selection()
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event: QWheelEvent):
+        """
+        Обработка колесика мыши:
+          - Ctrl + колесо: зум
+          - Без Ctrl: скролл.
+        Добавлен подробный лог в export_debug.log, чтобы отследить причины нативных падений (0xC0000005)
+        при работе с очень длинными изображениями.
+        """
+        # Ленивая загрузка логгера, чтобы избежать жёстких зависимостей.
+        file_debug_log = None
+        try:
+            from utils.debug_log import debug_log as file_debug_log  # type: ignore
+        except Exception:
+            pass
+
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             old_scale = self.transform().m11()
-            
+
             if event.angleDelta().y() > 0:
                 self.scale(self.zoom_factor, self.zoom_factor)
             else:
                 self.scale(1 / self.zoom_factor, 1 / self.zoom_factor)
-                
+
             new_scale = self.transform().m11()
-            
+
             # Обновляем размер текста во всех баблах
             for bubble in self.current_bubbles:
-                bubble.update_label_scale(new_scale)
+                if not sip.isdeleted(bubble):
+                    bubble.update_label_scale(new_scale)
             # Принудительная перерисовка после зума, чтобы не оставалось артефактов удалённых детекций
             self.viewport().update()
+
+            if file_debug_log is not None:
+                try:
+                    file_debug_log(
+                        "Canvas.wheelEvent.zoom",
+                        f"old_scale={old_scale:.4f} new_scale={new_scale:.4f} "
+                        f"angleDeltaY={event.angleDelta().y()} bubbles={len(self.current_bubbles)}"
+                    )
+                except Exception:
+                    pass
         else:
+            # Скролл: логируем смещение вертикального/горизонтального скроллбаров
+            vb = self.verticalScrollBar()
+            hb = self.horizontalScrollBar()
+            old_v, old_h = vb.value(), hb.value()
+
             super().wheelEvent(event)
+
+            new_v, new_h = vb.value(), hb.value()
+
+            if file_debug_log is not None:
+                try:
+                    file_debug_log(
+                        "Canvas.wheelEvent.scroll",
+                        f"old_v={old_v} new_v={new_v} old_h={old_h} new_h={new_h} "
+                        f"angleDeltaY={event.angleDelta().y()} bubbles={len(self.current_bubbles)}"
+                    )
+                except Exception:
+                    pass

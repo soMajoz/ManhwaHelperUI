@@ -90,33 +90,77 @@ def debug_center_text_logic():
     print(f"Using font: {font_path}")
 
     # Test Data
-    # Text: "НУЖНО ЗАМЕДЛИТЬ ЭТУ ТВАРЬ ХОТЯ БЫ НА СЕКУНДУ!!!"
-    text_content = "НУЖНО ЗАМЕДЛИТЬ ЭТУ ТВАРЬ ХОТЯ БЫ НА СЕКУНДУ!!!"
+    # Test Data from Photoshop (bubble_7)
+    # Content: "ДОБЬЁМ ЕГО\rИЛИ ОТПРАВИМ\rВОСВОЯСИ?"
+    text_content = "ДОБЬЁМ ЕГО\rИЛИ ОТПРАВИМ\rВОСВОЯСИ?"
     
-    w = 400
-    h = 250
-    dpi = 96.0
+    font_name = "2v_CCWildWordsRoman" 
+    font_path = registry.find(font_name)
+    if not font_path:
+        print(f"WARN: Font '{font_name}' not found. Using Arial.")
+        font_path = registry.find("Arial")
+        
+    print(f"Using font: {font_path}")
+
+    # PS Data: Size=41.3, Leading=AUTO
+    font_size_pt = 41.3
     
-    # Build Polygon (Oval)
-    points = build_polygon(0.0, 0.0, float(w), float(h), "oval")
-    poly = polygon_to_shapely(points)
-    
-    # Font Size
-    font_size_pt = 24.0 
+    w = 523
+    h = 300 # Arbitrary container
+    dpi = 72.0 # Photoshop points
     
     # Style
     style = TypesetTextStyle(
         font_path=font_path,
         font_size_pt=font_size_pt,
-        leading_percent=120.0,
+        leading_percent=120.0, # Auto leading is usually 120%
         justification="center",
         kerning=True,
         hyphenation_enabled=False
     )
     
+    # Build Polygon (Oval) - Re-added as it was overwritten
+    points = build_polygon(0.0, 0.0, float(w), float(h), "oval")
+    poly = polygon_to_shapely(points)
+    
     # 1. Shaping with Tight Bounds
     print("\n--- SHAPING ---")
-    shaper = AdvancedTextShaper(font_path, style, dpi=dpi)
+    typeset_style = TypesetTextStyle(font_path=font_path, font_size_pt=font_size_pt) # Simplified for shaper init
+    shaper = AdvancedTextShaper(font_path, typeset_style, dpi=dpi)
+    
+    # Inspect Metrics
+    import freetype
+    face = freetype.Face(font_path)
+    # Set char size to match our settings (size in pt, dpi)
+    # set_char_size(width, height, h_res, v_res)
+    # width/height in 26.6 fractional points. 
+    # If width is 0, it means same as height.
+    # size_pt * 64.0 = size_26_6
+    size_26_6 = int(font_size_pt * 64.0)
+    face.set_char_size(0, size_26_6, int(dpi), int(dpi))
+    
+    # 26.6 format -> pixel = unit / 64.0
+    def to_px(val_26_6): return val_26_6 / 64.0
+    
+    print("\n--- FONT METRICS INSPECTION ---")
+    print(f"Face Size Ascender (Used by FT): {to_px(face.size.ascender)}")
+    print(f"Face Size Descender (Used by FT): {to_px(face.size.descender)}")
+    print(f"Face Ascender (OS/2 Win or Typo scaled): {face.ascender * (face.size.y_scale/65536.0) / 64.0}")
+    
+    # Try to check OS/2 table if possible
+    try:
+        # Load OS/2 table (tag 'OS/2')
+        os2_data = face.get_sfnt_table(freetype.TT_OS2)
+        if os2_data:
+            print(f"OS/2 sTypoAscender: {os2_data.sTypoAscender}")
+            print(f"OS/2 usWinAscent: {os2_data.usWinAscent}")
+            # Scale them to pixels
+            scale = face.size.y_scale / 65536.0 / 64.0
+            print(f"OS/2 sTypoAscender (px): {os2_data.sTypoAscender * scale}")
+            print(f"OS/2 usWinAscent (px): {os2_data.usWinAscent * scale}")
+    except Exception as e:
+        print(f"Could not read OS/2 table: {e}")
+
     # Important: calc_tight_bounds=True
     atoms, preprocessed, asc_px, desc_px = shaper.shape_to_atoms(text_content, calc_tight_bounds=True)
     
@@ -138,14 +182,39 @@ def debug_center_text_logic():
         atoms, preprocessed, start_baseline_y=start_baseline_y, justify="center"
     )
     
+    print("\n--- PLACED LINES ---")
+    print(f"Count: {len(placed_lines)}")
+    print(f"Leading: {typesetter.leading_px} px")
+    for i, line in enumerate(placed_lines):
+        line_text = "".join(preprocessed[a.start_idx:a.end_idx] for a in line.atoms)
+        print(f"Line {i}: bas={line.baseline_y:.2f}, text='{line_text}'")
+
     if not placed_lines:
         print("Layout failed to place lines.")
         return
 
-    # 3. Apply Vertical Centering (Standard Logic)
     print("\n--- VERTICAL CENTERING (Standard) ---")
     first_line_top = placed_lines[0].baseline_y - leading_px
     last_line_bottom = placed_lines[-1].baseline_y
+    
+    # Debug last line atoms
+    print("--- LAST LINE ATOMS ---")
+    ll = placed_lines[-1]
+    g_desc = 1e9
+    for a in ll.atoms:
+        if not a.is_space and a.vertical_extents:
+            _, d = a.vertical_extents
+            # Try to identify the atom using text slicing
+            s = a.start_idx
+            e = a.end_idx
+            # text_content is available in scope
+            atom_text = text_content[s:e] if s is not None and e is not None else "?"
+            
+            print(f"Atom '{atom_text}' ({s}-{e}): desc={d}")
+            if d < g_desc:
+                g_desc = d
+    print(f"Calculated Last Line Descender: {g_desc}")
+
     text_height = last_line_bottom - first_line_top
     text_mid_y = first_line_top + text_height / 2.0
     
@@ -224,12 +293,76 @@ def debug_center_text_logic():
         (w/2 + 100, visual_bottom)
     ], outline="green", width=2)
     
-    # Draw "Calculated Final Box" (Cyan - What we export)
-    # The Cyan box represents where the text box WOULD be if we centered it perfectly visually.
-    # In reality, we assume the user will reposition the bubble or we update the bubble coordinates.
-    # But wait, 'calculate_auto_centering' updates 'y' and 'h' of the bubble data.
-    # So it MOVES the bubbles 'y' and changes 'h'.
-    # If we draw the Cyan box here, it shows the target Y and H.
+    # --- COMPARISON: BUG vs FIX ---
+    m_asc, _ = shaper.get_font_metrics()
+    print(f"\n--- FIX VALIDATION ---")
+    print(f"Metric Ascender: {m_asc}")
+    print(f"Top Ascender (Tight): {asc_px}")
+    
+    # BUGGY behavior: metric_asc missing -> fallback to top_asc
+    offset_buggy = asc_px - asc_px
+    final_y_buggy = visual_top + offset_buggy
+    final_h_buggy = visual_height - offset_buggy
+    print(f"[BUG] Offset: {offset_buggy} -> Box moves by 0. Box Top = Ink Top.")
+    print(f"      Photoshop places FirstBaseline at BoxTop + MetricAsc = {final_y_buggy + m_asc}")
+    print(f"      Actual FirstBaseline is at {top_baseline}")
+    print(f"      Shift = (BoxTop + Metric) - Actual = {final_y_buggy + m_asc - top_baseline} (Positive = Down)")
+    
+    # FIXED behavior (New Logic with Baseline Shift & Threshold)
+    offset = asc_px - m_asc # This offset is used in the new logic
+    # 1. Calc Bot Desc with threshold
+    threshold = font_size_pt * (dpi / 72.0) * 0.1
+    bot_desc_fixed = 0.0
+    if abs(desc_px) < threshold:
+        bot_desc_fixed = 0.0
+        print(f"[FIX] Ignored shallow descender {desc_px} (Threshold {threshold})")
+    else:
+        bot_desc_fixed = desc_px
+
+    # 2. Recalculate Visual Bounds
+    # Visual Top is unchanged (TopAsc)
+    # Visual Bottom uses bot_desc_fixed
+    visual_bottom_fixed = float(last_line.baseline_y) - bot_desc_fixed
+    visual_height_fixed = visual_bottom_fixed - visual_top
+    
+    # 3. Calculate Final Params
+    # Offset logic is same (TopAsc - MetricAsc)
+    # Unified Formula: visual_height - min(0, offset)
+    # (Matches text_form_service.py update)
+    final_h = visual_height_fixed - min(0.0, offset)
+    
+    # Final Y: visual_top + min(0, offset)
+    final_y_local = visual_top + min(0.0, offset)
+    
+    # Baseline Shift logic
+    baseline_shift = -offset if offset > 0 else 0.0
+    
+    print(f"[FIX v2] Offset (Tight - Metric): {offset}")
+    print(f"         Box Top: {final_y_local}")
+    print(f"         Box Height: {final_h}")
+    print(f"         Baseline Shift: {baseline_shift}")
+    
+    ps_baseline_default = final_y_local + m_asc # Changed from final_y_fixed to final_y_local
+    print(f"         PS Default Baseline: {ps_baseline_default}")
+    print(f"         Actual Ink Baseline: {top_baseline}")
+    
+    # If we apply baseline shift -offset (moves char down by offset):
+    # Visual position of char baseline = PS Default Baseline + (-BaselineShift?? No, shift moves glyph)
+    # Glyph moves vertically by 'pixel value' corresponding to shift points?
+    # Assuming shift is in points, and we calculated pixels... we need to convert?
+    # No, ps_bridge handles units. We pass 'points' typically?
+    # Wait, my logic in text_form_service uses 'px' separation.
+    # In ps_bridge: var baseline_pt = {f(typo['baseline_shift'])} * ratio;
+    # It converts the passed value (assuming it's in px? or pt?)
+    # In text_form_service: offset is in px.
+    # We pass 'bs' in px. ps_bridge converts it to pt using ratio.
+    # So we pass px value.
+    
+    resulting_visual_baseline = ps_baseline_default - baseline_shift # Metric + Offset = Tight
+    print(f"         Resulting Visual Baseline: {resulting_visual_baseline} (Target: {top_baseline})")
+    print(f"         Diff: {resulting_visual_baseline - top_baseline}")
+
+    # Draw "Calculated Final Box" (Cyan - What we export) - FIXED
     draw.rectangle([
         (w/2 - 110, final_box_top),
         (w/2 + 110, final_box_top + final_box_h)

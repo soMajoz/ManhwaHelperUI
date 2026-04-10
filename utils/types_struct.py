@@ -15,10 +15,11 @@ class BubbleData:
     class_name: str  # Имя класса (speech, thought, etc)
 
     # === ГЕОМЕТРИЯ ===
-    x: int  # X координата (пиксели)
-    y: int  # Y координата (пиксели)
-    w: int  # Ширина (пиксели)
-    h: int  # Высота (пиксели)
+    x: float  # X координата (пиксели)
+    y: float  # Y координата (пиксели)
+    w: float  # Ширина (пиксели)
+    h: float  # Высота (пиксели)
+
     detected_shape: Optional[str] = None  # Auto-detected shape (rectangle, oval)
 
     # === УВЕРЕННОСТЬ ДЕТЕКЦИИ ===
@@ -26,6 +27,7 @@ class BubbleData:
 
     # === ТЕКСТ И ВАЛИДАЦИЯ ===
     text_content: str = ""  # Распознанный или загруженный текст
+    original_text: Optional[str] = None  # Оригинальный текст (OCR или ручной ввод) до применения Redakt/Form
     text_validated: bool = False  # Был ли текст валидирован через LLM
     font_family: str = "Arial"  # Семейство шрифта
 
@@ -61,6 +63,7 @@ class BubbleData:
 
     # === РЕЗУЛЬТАТЫ ФОРМОВКИ ===
     computed_font_size: Optional[float] = None  # Вычисленный размер шрифта (после автоподбора)
+    computed_leading: Optional[float] = None  # Вычисленный интерлиньяж (в пунктах) для точного соответствия
     form_shape: str = ""  # Использованная форма (oval, rectangle, etc)
     form_lines_count: int = 0  # Количество строк после layout
     form_success: bool = False  # Успешно ли вписался текст
@@ -99,6 +102,7 @@ class BubbleData:
             'detected_shape': self.detected_shape,
             'confidence': self.confidence,
             'text_content': self.text_content,
+            'original_text': self.original_text,
             'text_validated': self.text_validated,
             'font_family': self.font_family,
 
@@ -128,6 +132,7 @@ class BubbleData:
 
             # Формовка
             'computed_font_size': self.computed_font_size,
+            'computed_leading': self.computed_leading,
             'form_shape': self.form_shape,
             'form_lines_count': self.form_lines_count,
             'form_success': self.form_success,
@@ -140,9 +145,10 @@ class BubbleData:
     @classmethod
     def from_dict(cls, data: dict) -> 'BubbleData':
         """Восстанавливает объект из словаря, обрабатывая отсутствующие поля"""
-        # Фильтруем ключи, чтобы не сломаться об старые JSON без новых полей
-        valid_keys = cls.__annotations__.keys()
+        from dataclasses import fields
+        valid_keys = {f.name for f in fields(cls)}
         filtered_data = {k: v for k, v in data.items() if k in valid_keys}
+
         return cls(**filtered_data)
 
     def update_from_style_detector(self, styles: Dict[str, Any]):
@@ -158,7 +164,9 @@ class BubbleData:
         if st.get("enabled", False):
             self.stroke_enabled = True
             self.stroke_color = st.get("color", "#FFFFFF")
-            self.stroke_width = float(st.get("width", 0.0))
+            # Map 'size' (int from CV) or 'width' (from YOLO) to 'width' (float for data)
+            self.stroke_width = float(st.get("size") or st.get("width") or 0.0)
+            self.stroke_opacity = float(st.get("opacity", 100.0))
 
         # Glow
         gl = styles.get("glow", {})
@@ -167,6 +175,7 @@ class BubbleData:
             self.glow_color = gl.get("color", "#FFFFFF")
             self.glow_size = float(gl.get("size", 0.0))
             self.glow_spread = float(gl.get("spread", 0.0))
+            self.glow_opacity = float(gl.get("opacity", 75.0))
 
         # Gradient
         gr = styles.get("gradient", {})

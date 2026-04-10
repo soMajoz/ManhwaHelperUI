@@ -21,18 +21,21 @@ class VectorBatchValidator:
             except Exception as e:
                 print(f"[Validator] Model load error: {e}")
 
-    def align_sequences(self, bubbles_data: List[Dict], redakt_lines: List[Dict]) -> List[Dict]:
+    def align_sequences(self, bubble_texts: List[str], line_texts: List[str], threshold: float = 0.3) -> List[Dict]:
         """
         АЛГОРИТМ ГЛОБАЛЬНОГО ВЫРАВНИВАНИЯ (Needleman-Wunsch).
         Находит лучший путь сопоставления с учетом порядка и пропусков.
+        Возвращает список совпавших индексов: [{"bubble_idx": i, "line_idx": j, "score": s}, ...]
+        Сортировка по порядку баблов.
         """
-        if not self.model or not bubbles_data or not redakt_lines:
+        if not self.model or not bubble_texts or not line_texts:
             return []
 
         # 1. Векторизация
-        ocr_texts = [f"query: {b.get('ocr', '').strip()}" for b in bubbles_data]
-        script_texts = [f"passage: {r.get('text', '').strip()}" for r in redakt_lines]
+        ocr_texts = [f"query: {str(t).strip()}" for t in bubble_texts]
+        script_texts = [f"passage: {str(t).strip()}" for t in line_texts]
 
+        # Нормализация эмбеддингов для косинусного сходства через скалярное произведение
         ocr_emb = self.model.encode(ocr_texts, normalize_embeddings=True)
         scr_emb = self.model.encode(script_texts, normalize_embeddings=True)
 
@@ -40,8 +43,8 @@ class VectorBatchValidator:
         # sim_matrix[i][j] = насколько баббл i похож на строку j
         sim_matrix = np.inner(ocr_emb, scr_emb)
 
-        n = len(bubbles_data)
-        m = len(redakt_lines)
+        n = len(bubble_texts)
+        m = len(line_texts)
 
         # 3. Динамическое программирование (DP)
         dp = np.zeros((n + 1, m + 1))
@@ -72,11 +75,11 @@ class VectorBatchValidator:
             current_val = dp[i][j]
             is_match = np.isclose(current_val, dp[i - 1][j - 1] + score)
 
-            # Порог "минимум похожести" для матча (снижен до 0.15 для плохого OCR)
-            if is_match and score > 0.15:
+            # Порог "минимум похожести" для матча
+            if is_match and score > threshold:
                 matches.append({
-                    "bubble_id": bubbles_data[i - 1]['id'],
-                    "redakt_index": redakt_lines[j - 1]['index'],
+                    "bubble_idx": i - 1,
+                    "line_idx": j - 1,
                     "score": float(score)
                 })
                 i -= 1
@@ -87,7 +90,7 @@ class VectorBatchValidator:
                 j -= 1 # Пропустили строку
 
         matches.reverse()
-        print(f"[Aligner] Aligned {len(matches)} pairs using Needleman-Wunsch.")
+        print(f"[Aligner] Aligned {len(matches)} pairs using Needleman-Wunsch indices.")
         return matches
 
     def match_batch(self, bubbles, redakt_lines):

@@ -257,6 +257,185 @@ class PhotoshopConnectionManager:
             print(f"[PS Connection] JSX activate document fallback failed: {e}")
         return False
 
+    def get_open_documents(self) -> list[dict]:
+        """
+        Получить список открытых документов.
+        Сначала используем прямой COM-доступ, чтобы polling не дёргал интерфейс Photoshop.
+        JSX оставляем только как fallback.
+        Returns: list of dicts {'id': int, 'name': str}
+        """
+        if not self._app or not self.is_connected:
+            if not self.connect():
+                return []
+
+        try:
+            docs = []
+            collection = getattr(self._app, "Documents", None) or getattr(self._app, "documents", None)
+            if collection is not None:
+                count = int(getattr(collection, "Count", 0))
+                for index in range(1, count + 1):
+                    try:
+                        doc = collection.Item(index)
+                        name = str(getattr(doc, "name", "") or "")
+                        doc_id = int(getattr(doc, "id"))
+                        docs.append({
+                            "name": name,
+                            "id": doc_id,
+                            "title": name,
+                        })
+                    except Exception:
+                        continue
+                return docs
+        except Exception as e:
+            print(f"[PS Connection] COM get_open_documents failed: {e}, falling back to JSX")
+
+        script = """
+        (function() {
+            try {
+                var docs = [];
+                for (var i = 0; i < app.documents.length; i++) {
+                    var doc = app.documents[i];
+                    docs.push(doc.name + "|" + doc.id);
+                }
+                return docs.join(";");
+            } catch(e) {
+                return "";
+            }
+        })()
+        """
+        try:
+            result = self._app.DoJavaScript(script)
+            docs = []
+            if result:
+                doc_strings = result.split(";")
+                for ds in doc_strings:
+                    if not ds:
+                        continue
+                    parts = ds.split("|")
+                    if len(parts) >= 2:
+                        try:
+                            doc_id = int(parts[1])
+                            docs.append({
+                                "name": parts[0],
+                                "id": doc_id,
+                                "title": parts[0],
+                            })
+                        except ValueError:
+                            pass
+            return docs
+        except Exception as e:
+            print(f"[PS Connection] Failed to get open documents: {e}")
+            return []
+
+    def get_active_document(self) -> Optional[dict]:
+        """
+        Получить активный документ.
+        Returns: dict {'id': int, 'name': str} or None
+        """
+        if not self._app or not self.is_connected:
+            return None
+
+        try:
+            if self.get_document_count() == 0:
+                return None
+            doc = getattr(self._app, "activeDocument", None)
+            if doc is not None:
+                return {
+                    "name": str(getattr(doc, "name", "") or ""),
+                    "id": int(getattr(doc, "id")),
+                }
+        except Exception:
+            pass
+
+        script = """
+        (function() {
+            try {
+                if (app.documents.length === 0) return "null";
+                var doc = app.activeDocument;
+                return doc.name + "|" + doc.id;
+            } catch(e) {
+                return "null";
+            }
+        })()
+        """
+        try:
+            result = self._app.DoJavaScript(script)
+            if result and result != "null":
+                parts = result.split("|")
+                if len(parts) >= 2:
+                    return {
+                        "name": parts[0],
+                        "id": int(parts[1]),
+                    }
+        except Exception:
+            pass
+        return None
+
+    def activate_document_by_id(self, doc_id: int) -> bool:
+        """
+        Активировать документ по его внутреннему ID.
+        Надежнее чем по индексу или имени.
+        """
+        if not self._app:
+            return False
+
+        try:
+            docs = getattr(self._app, "Documents", None) or getattr(self._app, "documents", None)
+            if docs is not None:
+                count = int(getattr(docs, "Count", 0))
+                for index in range(1, count + 1):
+                    try:
+                        doc = docs.Item(index)
+                        if int(getattr(doc, "id")) == doc_id:
+                            self._app.activeDocument = doc
+                            try:
+                                return int(getattr(self._app.activeDocument, "id")) == doc_id
+                            except Exception:
+                                return True
+                    except Exception:
+                        continue
+        except Exception as e:
+            print(f"[PS Connection] COM activate_document_by_id failed: {e}, falling back to JSX")
+
+        script = f"""
+        (function() {{
+            try {{
+                var targetId = {doc_id};
+                if (app.documents.length === 0) return false;
+                try {{
+                    if (app.activeDocument.id === targetId) return true;
+                }} catch(e) {{}}
+                for (var i = 0; i < app.documents.length; i++) {{
+                    if (app.documents[i].id === targetId) {{
+                        app.activeDocument = app.documents[i];
+                        return true;
+                    }}
+                }}
+                return false;
+            }} catch(e) {{
+                return false;
+            }}
+        }})()
+        """
+        try:
+            result = self._app.DoJavaScript(script)
+            success = result is True or result == 1
+            if success:
+                return True
+            try:
+                check_script = "app.activeDocument.id"
+                current_id = self._app.DoJavaScript(check_script)
+                if int(current_id) == doc_id:
+                    print(f"[PS Connection] Activation verified via fallback check for ID {doc_id}")
+                    return True
+            except Exception:
+                pass
+            print(f"[PS Connection] Activation failed. Result: {result}, Target: {doc_id}")
+            return False
+        except Exception as e:
+            print(f"[PS Connection] Failed to activate doc {doc_id}: {e}")
+            return False
+
     def activate_document_by_index(self, index: int) -> bool:
         """
         Активировать документ по индексу (1-based)

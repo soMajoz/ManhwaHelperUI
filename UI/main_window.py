@@ -43,8 +43,7 @@ from utils.ps_bridge import PhotoshopClient
 from utils.conflict_resolver import ConflictResolver
 from utils.redakt_manager import RedaktManager
 from utils.dataset_utils import get_dataset_saver
-from UI.workers import SmartPasteWorker, StyleDetectionWorker
-# from UI.perplexity_worker import PerplexityWorker  # Удалено
+from UI.workers import StyleDetectionWorker
 from PyQt6.QtWidgets import QTextEdit, QDialog, QInputDialog
 
 
@@ -75,7 +74,8 @@ class MainWindow(QMainWindow):
 
         try:
             print("[INFO] Инициализация OCR движка...")
-            self.ocr_handler = OCRHandler(use_gpu=True)
+            # Включаем кастомный детектор (YOLO + пач сегментации)
+            self.ocr_handler = OCRHandler(use_custom_detector=True, use_gpu=True)
         except Exception as e:
             print(f"[WARNING] Ошибка инициализации OCR: {e}")
             self.ocr_handler = None
@@ -101,33 +101,10 @@ class MainWindow(QMainWindow):
         self.setup_left_toolbar()
         self.setup_center_area()
 
-        # Статус бар с постоянным виджетом для имени файла
-        self.current_file_label = QLabel("No file")
-        self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
-        self.statusBar().addPermanentWidget(self.current_file_label)
+
         self.statusBar().showMessage("Ready")
 
-    def update_current_file_display(self):
-        """Обновляет отображение текущего файла Photoshop в статус баре"""
-        try:
-            if self.ps and self.ps.app:
-                doc_count = len(self.ps.app.documents)
-                if doc_count > 0:
-                    # Получаем имя активного документа
-                    doc_name = self.ps.app.activeDocument.name
-                    self.current_file_label.setText(f"📄 PS: {doc_name}")
-                    self.current_file_label.setStyleSheet("color: #4CAF50; padding: 0 10px; font-weight: bold;")
-                else:
-                    self.current_file_label.setText("No file in PS")
-                    self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
-            else:
-                self.current_file_label.setText("PS not connected")
-                self.current_file_label.setStyleSheet("color: #888; padding: 0 10px;")
-        except Exception as e:
-            self.current_file_label.setText("PS error")
-            self.current_file_label.setStyleSheet("color: #f44336; padding: 0 10px;")
-            print(f"[Main] Failed to get PS file name: {e}")
-    
+
     def play_notification(self, success=True):
         """Проигрывает звук Windows"""
         try:
@@ -315,17 +292,6 @@ class MainWindow(QMainWindow):
         self.btn_redakt.clicked.connect(self.load_redakt_dialog)
         self.style_button(self.btn_redakt)
         top_layout.addWidget(self.btn_redakt)
-
-        # 5. Validate & Paste
-        self.btn_paste_redakt = QPushButton("🧩 Paste Redakt (AI)")
-        self.btn_paste_redakt.setToolTip("Match redakt lines to bubbles using LLM")
-        self.btn_paste_redakt.clicked.connect(self.start_smart_paste)
-        self.style_button(self.btn_paste_redakt)
-        self.btn_paste_redakt.setStyleSheet(
-            self.btn_paste_redakt.styleSheet() + "QPushButton { color: #00ffcc; border: 1px solid #007766; }")
-        top_layout.addWidget(self.btn_paste_redakt)
-
-        # Perplexity кнопка удалена
 
         # === УДАЛЕНИЕ РЕДАКТА ===
         self.btn_clear_redakt = QPushButton("❌ Clear")
@@ -560,7 +526,7 @@ class MainWindow(QMainWindow):
             print("[Main] OCR Pipeline Finished.", flush=True)
 
             # UI Updates
-            self.update_current_file_display()  # Обновляем имя файла
+
             self.statusBar().showMessage(f"Обработано баблов: {len(self.canvas.current_bubbles)}", 5000)
             self.canvas.set_tool(ToolMode.EDIT)
             if hasattr(self, 'tools_group') and len(self.tools_group.buttons()) > 1:
@@ -684,7 +650,7 @@ class MainWindow(QMainWindow):
 
             # 3. Обновляем UI
             self._update_ps_page_display()
-            self.update_current_file_display()  # Обновляем имя файла
+
             self.statusBar().showMessage(f"Switched to page {self.current_ps_page}. Click SCAN PS.", 3000)
         else:
             self.statusBar().showMessage("Already on first page", 2000)
@@ -711,7 +677,7 @@ class MainWindow(QMainWindow):
 
             # 4. Обновляем UI
             self._update_ps_page_display()
-            self.update_current_file_display()  # Обновляем имя файла
+
             self.statusBar().showMessage(f"Switched to page {self.current_ps_page}. Click SCAN PS.", 3000)
         else:
             self.statusBar().showMessage(f"No more pages in Photoshop (Max: {max_pages})", 2000)
@@ -848,104 +814,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Style Detection error!", 5000)
         self.play_notification(False)
 
-    # Perplexity Validation - УДАЛЕНО
-
     # ===============================================
     # РЕДАКТ И ЭКСПОРТ
     # ===============================================
-
-    def start_smart_paste(self):
-        """Запуск фонового процесса Smart Paste"""
-        if not self.redakt_manager.lines:
-            QMessageBox.warning(self, "Ops", "Сначала загрузите файл редакта!")
-            return
-
-        if not self.canvas.current_bubbles:
-            return
-
-        # Блокируем кнопку
-        self.btn_paste_redakt.setEnabled(False)
-        self.statusBar().showMessage("Запрос к Gemini API...")
-
-        # Сортируем баблы перед отправкой в поток
-        sorted_bubbles = sorted(
-            self.canvas.current_bubbles,
-            key=lambda b: (int(b.bubble_data.y / 100), b.bubble_data.x)
-        )
-
-        # Создаем и запускаем воркер
-        # ВАЖНО: Передаем sorted_bubbles, а не self.canvas.current_bubbles,
-        # чтобы порядок обработки был правильным
-        self.paste_worker = SmartPasteWorker(sorted_bubbles, self.redakt_manager.lines)
-
-        # Подключаем сигналы
-        self.paste_worker.match_found_batch.connect(self.on_paste_batch_match)
-        self.paste_worker.finished_custom.connect(self.on_paste_finished)
-        self.paste_worker.error.connect(lambda e: self.statusBar().showMessage(f"Error: {e}"))
-
-        # Старт
-        self.paste_worker.start()
-
-    def on_paste_batch_match(self, matches: list):
-        """Обработка пакетного ответа от Gemini"""
-        print(f"[GUI] Applying {len(matches)} matches from Gemini...")
-
-        # Создаем словарь для быстрого поиска баблов: {id: bubble_obj}
-        bubble_map = {b.bubble_data.id: b for b in self.canvas.current_bubbles}
-
-        for m in matches:
-            b_id = m['bubble_id']
-            r_idx = m['redakt_index']
-            text = m['text']
-
-            # 1. Обновляем бабл
-            if b_id in bubble_map:
-                bubble_map[b_id].bubble_data.text_content = text
-                bubble_map[b_id].bubble_data.text_validated = True
-
-            # 2. Обновляем статус строки редакта
-            if 0 <= r_idx < len(self.redakt_manager.lines):
-                self.redakt_manager.lines[r_idx]['used'] = True
-                self.redakt_manager.lines[r_idx]['matched_bubble_id'] = b_id
-
-        self.canvas.update()
-
-    def on_paste_progress(self, current, total):
-        """Обновление статус бара"""
-        self.statusBar().showMessage(f"AI Matching: {current}/{total} bubbles processed...")
-
-    def on_paste_match(self, bubble_id, redakt_text, redakt_index):
-        """
-        Вызывается, когда поток нашел совпадение.
-        Здесь мы безопасно обновляем GUI.
-        """
-        # 1. Обновляем данные бабла
-        for b in self.canvas.current_bubbles:
-            if b.bubble_data.id == bubble_id:
-                b.bubble_data.text_content = redakt_text
-                b.bubble_data.text_validated = True
-                print(f"[GUI] Updated Bubble {bubble_id} -> '{redakt_text[:20]}...'")
-                break
-
-        # 2. Помечаем строку редакта как использованную
-        if 0 <= redakt_index < len(self.redakt_manager.lines):
-            self.redakt_manager.lines[redakt_index]['used'] = True
-            self.redakt_manager.lines[redakt_index]['matched_bubble_id'] = bubble_id
-
-    def on_paste_finished(self, count):
-        """Завершение работы потока"""
-        self.btn_paste_redakt.setEnabled(True)
-        self.canvas.update()  # Перерисовать канвас
-
-        msg = f"Готово! Сопоставлено: {count} баблов."
-        self.statusBar().showMessage(msg, 5000)
-
-        if count > 0:
-            self.play_notification(True)
-            QMessageBox.information(self, "Success", msg)
-        else:
-            self.play_notification(False)
-            QMessageBox.warning(self, "Info", "Совпадений не найдено.\nПроверьте, работает ли Ollama.")
 
     def load_redakt_dialog(self):
         """Загружает весь текст главы в память."""

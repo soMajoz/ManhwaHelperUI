@@ -7,7 +7,9 @@ from psd_tools import PSDImage
 PSD_ROOT = r"D:\resources\psds"
 
 def inspect_first_psd():
-    psd_files = glob.glob(os.path.join(PSD_ROOT, "**", "*.psd"), recursive=True)
+    psd_files = []
+    for ext in ["*.psd", "*.psb"]:
+        psd_files.extend(glob.glob(os.path.join(PSD_ROOT, "**", ext), recursive=True))
     if not psd_files:
         print("No PSDs found.")
         return

@@ -57,6 +57,36 @@ class IPhotoshopBridge(Protocol):
             True если документ активирован
         """
         ...
+        
+    def get_open_documents(self) -> list[dict]:
+        """
+        Получить список открытых документов
+        
+        Returns:
+            Список словарей [{'id': int, 'name': str, 'title': str}]
+        """
+        ...
+        
+    def get_active_document(self) -> Optional[dict]:
+        """
+        Получить параметры активного документа
+        
+        Returns:
+            Словарь {'id': int, 'name': str} или None
+        """
+        ...
+    
+    def activate_document_by_id(self, doc_id: int) -> bool:
+        """
+        Активировать документ по ID
+        
+        Args:
+            doc_id: ID документа
+            
+        Returns:
+            True если успешно
+        """
+        ...
     
     # === IMAGE CAPTURE ===
     

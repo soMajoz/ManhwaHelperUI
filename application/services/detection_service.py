@@ -73,3 +73,10 @@ class DetectionService:
     def clear_detections(self) -> None:
         """Очистить все детекции"""
         self._repository.clear()
+
+    def set_filter_logos(self, enabled: bool) -> None:
+        """Включить/выключить фильтрацию логотипов"""
+        if hasattr(self._detector, 'set_filter_logos'):
+            self._detector.set_filter_logos(enabled)
+        else:
+             print("[DetectionService] Warning: detector does not support set_filter_logos")

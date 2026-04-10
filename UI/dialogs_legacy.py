@@ -1,5 +1,6 @@
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-                             QPushButton, QWidget, QScrollArea, QLineEdit, QGridLayout, QTextEdit)
+                             QPushButton, QWidget, QScrollArea, QLineEdit, QGridLayout, QTextEdit,
+                             QListWidget, QListWidgetItem, QAbstractItemView)
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QPixmap, QImage, QFont
 import cv2
@@ -48,47 +49,59 @@ class ClassSelectionDialog(QDialog):
         title.setFont(QFont("Arial", 12, QFont.Weight.Bold))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
-        
-        # Создаем кнопки для каждого класса
-        btn_container = QWidget()
-        btn_grid = QGridLayout(btn_container)
-        btn_grid.setSpacing(8)
-        
-        row, col = 0, 0
-        max_cols = 2
-        
-        for cid, cname in self.classes.items():
-            btn = QPushButton(f"{cname}")
-            btn.setMinimumHeight(40)
-            btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #404040;
-                    color: white;
-                    border: 2px solid #555;
-                    padding: 8px;
-                    font-size: 12px;
-                    border-radius: 5px;
-                }
-                QPushButton:hover {
-                    background-color: #505050;
-                    border: 2px solid #0078d7;
-                }
-            """)
-            btn.clicked.connect(lambda checked, c=cid: self.select_class(c))
-            btn_grid.addWidget(btn, row, col)
-            
-            col += 1
-            if col >= max_cols:
-                col = 0
-                row += 1
-        
-        layout.addWidget(btn_container)
-        
-        # Кнопка отмены
+
+        self.class_list = QListWidget()
+        self.class_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.class_list.setStyleSheet("""
+            QListWidget {
+                background-color: #323232;
+                color: white;
+                border: 1px solid #555;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QListWidget::item {
+                padding: 10px 12px;
+                border-radius: 4px;
+            }
+            QListWidget::item:hover {
+                background-color: #404040;
+            }
+            QListWidget::item:selected {
+                background-color: #0078d7;
+                color: white;
+            }
+        """)
+
+        default_row = 0
+        for row, (cid, cname) in enumerate(self.classes.items()):
+            item = QListWidgetItem(cname)
+            item.setData(Qt.ItemDataRole.UserRole, cid)
+            self.class_list.addItem(item)
+            if cid == self.selected_class_id:
+                default_row = row
+
+        self.class_list.setCurrentRow(default_row)
+        self.class_list.itemDoubleClicked.connect(lambda item: self.select_class(item.data(Qt.ItemDataRole.UserRole)))
+        layout.addWidget(self.class_list)
+
+        buttons = QHBoxLayout()
+        btn_ok = QPushButton("Выбрать")
+        btn_ok.clicked.connect(self._select_current_class)
+        btn_ok.setStyleSheet("background-color: #0078d7; padding: 8px;")
+        buttons.addWidget(btn_ok)
+
         btn_cancel = QPushButton("Отмена")
         btn_cancel.clicked.connect(self.reject)
         btn_cancel.setStyleSheet("background-color: #555; padding: 8px;")
-        layout.addWidget(btn_cancel)
+        buttons.addWidget(btn_cancel)
+        layout.addLayout(buttons)
+
+    def _select_current_class(self):
+        item = self.class_list.currentItem()
+        if item is None:
+            return
+        self.select_class(item.data(Qt.ItemDataRole.UserRole))
     
     def select_class(self, class_id):
         """Выбор класса и закрытие диалога"""

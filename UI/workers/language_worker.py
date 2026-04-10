@@ -39,12 +39,14 @@ class LanguageChangeWorker(QThread):
             QCoreApplication.processEvents()
             
             print(f"[LanguageWorker] Starting language change...")
+            self.progress.emit("Changing OCR language: reloading OCR model...")
             
             # Сменить язык (реинициализация модели)
             # Это блокирующая операция, но она должна быть в отдельном потоке
             self.ocr_service.set_language(self.language_code)
             
             print(f"[LanguageWorker] Language change completed")
+            self.progress.emit(f"Changing OCR language: {self.language_code} ready")
             
             if self._is_cancelled:
                 return
