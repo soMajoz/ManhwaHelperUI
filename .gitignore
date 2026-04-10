@@ -1,7 +1,27 @@
 /debug_ocr/
 /dataset_updates/
+/musor_ot_neyronok/
+/.playwright-mcp/
+/analysis_crops/
+/debug_paddle_mask/
+/debug_seg/
+/segment_tuning_results/
+/temp_cache/
+/tmp/
+/tmp_detection_ab/
+/tmp_detection_debug/
+/tmp_detection_erode_sweep/
+/tmp_detection_refine/
+/tmp_detection_watershed/
+/tmp_mag136/
+/tuning_results/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.idea/workspace.xml
 
-# Секреты (токены, ключи) — не коммитить
+# Secrets
 .env
 .env.local
 manhwa_models/manhwa_segment_v1_large.pt

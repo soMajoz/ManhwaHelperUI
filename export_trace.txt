@@ -1,6 +1,0 @@
-_on_export_requested
-1_on_export_requested
-2_skip_sync
-3_before_start_export
-4_calling_start_export
-export_to_photoshop called
