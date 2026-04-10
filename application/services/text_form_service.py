@@ -8,7 +8,8 @@ from __future__ import annotations
 import os
 import sys
 import math
-from typing import List, Optional, Any, Tuple
+import re
+from typing import List, Optional, Any, Tuple, Dict
 from shapely.geometry import LineString
 
 # Лог в файл и в буфер для UI
@@ -27,6 +28,76 @@ DENSITY_DEFAULT = 0.45
 
 # Отступ при авто-центрировании (Collision Padding)
 AUTO_CENTER_PADDING = 4.0
+
+_WORD_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", flags=re.UNICODE)
+
+_LINE_COUNT_MODELS: Dict[str, Dict[str, Any]] = {
+    "background": {"scale": 0.144388, "coefficients": {"bubble_width": 0.0960, "bubble_height": 0.2338, "chars_nonspace": 0.1898, "words_count": 0.1368}},
+    "screams": {"scale": 0.678495, "coefficients": {"bubble_width": -0.0805, "bubble_height": 0.0882, "chars_nonspace": 0.2459, "words_count": 0.3517}},
+    "speech": {"scale": 1.079098, "coefficients": {"bubble_width": -0.2555, "bubble_height": 0.1545, "chars_nonspace": 0.3248, "words_count": 0.3448}},
+    "speech_background": {"scale": 0.746689, "coefficients": {"bubble_width": -0.1369, "bubble_height": 0.1688, "chars_nonspace": 0.2060}},
+    "square": {"scale": 2.380611, "coefficients": {"bubble_width": -0.4931, "bubble_height": 0.1224, "chars_nonspace": 0.5823, "words_count": 0.1343}},
+    "system": {"scale": 0.962685, "coefficients": {"bubble_width": -0.3831, "bubble_height": 0.3133, "chars_nonspace": 0.3848, "words_count": 0.0933}},
+    "thought": {"scale": 0.266123, "coefficients": {"bubble_width": -0.0324, "bubble_height": 0.1458, "chars_nonspace": 0.3962, "words_count": 0.2869}},
+}
+
+_CLASS_FONT_MODELS: Dict[str, Dict[str, Any]] = {
+    "background": {"scale": 2.404878, "coefficients": {"bubble_width": 0.3938, "bubble_height": 0.4002, "chars_nonspace": -0.2576, "words_count": -0.1862, "bubble_aspect": -0.0064}},
+    "screams": {"scale": 0.546575, "coefficients": {"bubble_width": 0.5427, "bubble_height": 0.4148, "chars_nonspace": -0.4636, "words_count": 0.0319, "bubble_aspect": 0.1279}},
+    "speech": {"scale": 2.892802, "coefficients": {"bubble_width": 0.3631, "bubble_height": 0.2483, "chars_nonspace": -0.4276, "words_count": 0.1322, "bubble_aspect": 0.1148}},
+    "speech_background": {"scale": 1.443089, "coefficients": {"bubble_width": 0.4780, "bubble_height": 0.3464, "chars_nonspace": -0.2789, "words_count": -0.1961, "bubble_aspect": 0.1316}},
+    "square": {"scale": 2.519177, "coefficients": {"bubble_width": 0.3386, "bubble_height": 0.1974, "chars_nonspace": -0.1766, "bubble_aspect": 0.1412}},
+    "system": {"scale": 6.344666, "coefficients": {"bubble_width": 0.3607, "bubble_height": 0.1488, "chars_nonspace": -0.2305, "words_count": -0.0811}},
+    "thought": {"scale": 0.462428, "coefficients": {"bubble_width": 0.5731, "bubble_height": 0.3514, "chars_nonspace": -0.4118, "words_count": 0.1116, "bubble_aspect": 0.2217}},
+}
+
+_PIECEWISE_FONT_MODELS: Dict[str, Dict[int, Dict[str, Any]]] = {
+    "background": {
+        1: {"scale": 2.247414, "coefficients": {"bubble_width": 0.3425, "bubble_height": 0.3926, "chars_nonspace": -0.0849, "words_count": -0.2296}},
+        2: {"scale": 2.754216, "coefficients": {"bubble_width": 0.5364, "bubble_height": 0.3821, "chars_nonspace": -0.6834, "bubble_aspect": 0.1543}},
+        3: {"scale": 1.771713, "coefficients": {"bubble_width": 0.5194, "bubble_height": 0.4642, "chars_nonspace": -0.5990, "bubble_aspect": 0.0552}},
+    },
+    "screams": {
+        1: {"scale": 0.730281, "coefficients": {"bubble_width": 0.5453, "bubble_height": 0.3806, "chars_nonspace": -0.5242, "words_count": -0.1218, "bubble_aspect": 0.1647}},
+        2: {"scale": 0.287945, "coefficients": {"bubble_width": 0.7159, "bubble_height": 0.3341, "chars_nonspace": -0.4013, "words_count": -0.0868}},
+        3: {"scale": 0.805836, "coefficients": {"bubble_width": 0.5163, "bubble_height": 0.3953, "chars_nonspace": -0.4634, "words_count": -0.0308, "bubble_aspect": 0.1210}},
+        4: {"scale": 0.601609, "coefficients": {"bubble_width": 0.7670, "bubble_height": 0.1856, "chars_nonspace": -0.4600, "words_count": -0.0057}},
+        5: {"scale": 1.398089, "coefficients": {"bubble_width": 0.6038, "bubble_height": 0.3618, "chars_nonspace": -0.8398, "words_count": 0.3329}},
+    },
+    "speech": {
+        1: {"scale": 5.117838, "coefficients": {"bubble_width": 0.5702, "bubble_height": -0.0090, "chars_nonspace": -0.5840, "words_count": -0.0048}},
+        2: {"scale": 1.069097, "coefficients": {"bubble_width": 0.6195, "bubble_height": 0.1640, "chars_nonspace": -0.3858, "words_count": -0.0343}},
+        3: {"scale": 2.074241, "coefficients": {"bubble_width": 0.3936, "bubble_height": 0.2719, "chars_nonspace": -0.3579, "words_count": -0.0143, "bubble_aspect": 0.1217}},
+        4: {"scale": 1.584316, "coefficients": {"bubble_width": 0.6024, "bubble_height": 0.1302, "chars_nonspace": -0.3752, "words_count": -0.0077}},
+        5: {"scale": 1.993282, "coefficients": {"bubble_width": 0.5768, "bubble_height": 0.0965, "chars_nonspace": -0.3386, "words_count": 0.0079}},
+        6: {"scale": 2.567678, "coefficients": {"bubble_width": 0.6937, "bubble_height": -0.0181, "chars_nonspace": -0.3571, "words_count": -0.0609}},
+        7: {"scale": 1.890183, "coefficients": {"bubble_width": 0.4697, "bubble_height": 0.2618, "chars_nonspace": -0.3874, "bubble_aspect": 0.2079}},
+    },
+    "speech_background": {
+        1: {"scale": 1.469739, "coefficients": {"bubble_width": 0.5884, "bubble_height": 0.2147, "chars_nonspace": -0.2355, "words_count": -0.2110}},
+        2: {"scale": 1.417830, "coefficients": {"bubble_width": 0.6775, "bubble_height": 0.3459, "chars_nonspace": -0.6580, "words_count": -0.0752}},
+    },
+    "square": {
+        1: {"scale": 2.021757, "coefficients": {"bubble_width": 0.5769, "bubble_height": 0.1064, "chars_nonspace": -0.4201}},
+        2: {"scale": 1.896045, "coefficients": {"bubble_width": 0.5489, "bubble_height": 0.0752, "chars_nonspace": -0.2282, "words_count": -0.0476}},
+        3: {"scale": 2.998228, "coefficients": {"bubble_width": 0.3567, "bubble_height": 0.1780, "chars_nonspace": -0.2145, "words_count": -0.0246, "bubble_aspect": 0.1787}},
+        4: {"scale": 1.932523, "coefficients": {"bubble_width": 0.3887, "bubble_height": 0.3027, "chars_nonspace": -0.2867, "words_count": -0.0357, "bubble_aspect": 0.0860}},
+    },
+    "system": {
+        1: {"scale": 11.005113, "coefficients": {"bubble_width": 0.2489, "bubble_height": 0.1878, "chars_nonspace": -0.3328, "bubble_aspect": 0.0610}},
+        2: {"scale": 6.613930, "coefficients": {"bubble_width": 0.4499, "bubble_height": 0.2039, "chars_nonspace": -0.5951, "bubble_aspect": 0.2460}},
+        3: {"scale": 5.916200, "coefficients": {"bubble_width": 0.4365, "bubble_height": 0.1994, "chars_nonspace": -0.3982, "words_count": -0.1386, "bubble_aspect": 0.2371}},
+    },
+    "thought": {
+        1: {"scale": 0.555240, "coefficients": {"bubble_width": 0.5201, "bubble_height": 0.4538, "chars_nonspace": -0.5995, "bubble_aspect": 0.0662}},
+        2: {"scale": 0.598467, "coefficients": {"bubble_width": 0.5783, "bubble_height": 0.3269, "chars_nonspace": -0.4557, "words_count": 0.0475, "bubble_aspect": 0.2514}},
+        3: {"scale": 0.576187, "coefficients": {"bubble_width": 0.8014, "bubble_height": 0.1351, "chars_nonspace": -0.4514}},
+        4: {"scale": 0.671474, "coefficients": {"bubble_width": 0.5848, "bubble_height": 0.3342, "chars_nonspace": -0.4852, "words_count": 0.0770, "bubble_aspect": 0.2506}},
+        5: {"scale": 1.154420, "coefficients": {"bubble_width": 0.5039, "bubble_height": 0.2678, "chars_nonspace": -0.3444, "bubble_aspect": 0.2360}},
+        6: {"scale": 1.287370, "coefficients": {"bubble_width": 0.8136, "bubble_height": 0.0412, "chars_nonspace": -0.4683, "words_count": -0.0171}},
+        7: {"scale": 0.426340, "coefficients": {"bubble_width": 0.9986, "bubble_height": -0.0092, "chars_nonspace": -0.2622, "words_count": -0.2210}},
+    },
+}
 
 
 def _estimate_size_scale_for_text(shape_class: str, char_count: int) -> float:
@@ -63,14 +134,149 @@ def _max_font_size_for_bubble(shape_class: str, w: float, h: float, preset_size:
     base_cap = max(float(preset_size), 72.0)
 
     if cls in ("speech", "thought", "radio"):
-        geometric_cap = min(float(w) * 0.15, float(h) * 0.17)
-        return max(float(preset_size), min(base_cap, geometric_cap))
+        geometric_cap = max(30.0, min(float(w) * 0.20, float(h) * 0.24))
+        return max(float(preset_size), min(120.0, geometric_cap))
 
-    if cls in ("square", "background", "speech_background", "system"):
-        geometric_cap = min(float(w) * 0.16, float(h) * 0.22)
-        return max(float(preset_size), min(base_cap, geometric_cap))
+    if cls in ("square", "box", "frame", "rectangle"):
+        geometric_cap = max(30.0, min(float(w) * 0.22, float(h) * 0.30))
+        return max(float(preset_size), min(120.0, geometric_cap))
 
-    return base_cap
+    if cls in ("background", "speech_background", "system"):
+        geometric_cap = max(42.0, float(w) * 0.18)
+        return max(float(preset_size), min(160.0, geometric_cap))
+
+    if cls == "screams":
+        geometric_cap = max(42.0, math.sqrt(max(1.0, float(w) * float(h))) * 0.22)
+        return max(float(preset_size), min(160.0, geometric_cap))
+
+    return max(float(preset_size), min(120.0, base_cap))
+
+
+def _normalize_formula_class(shape_class: str) -> Optional[str]:
+    cls = (shape_class or "").strip().lower()
+    if cls in ("speech", "oval", "circle", "radio"):
+        return "speech"
+    if cls in ("thought",):
+        return "thought"
+    if cls in ("square", "box", "frame", "rectangle"):
+        return "square"
+    if cls in ("background",):
+        return "background"
+    if cls in ("speech_background",):
+        return "speech_background"
+    if cls in ("system",):
+        return "system"
+    if cls in ("screams",):
+        return "screams"
+    return None
+
+
+def _plain_text_for_estimation(text: str) -> str:
+    text = (text or "").replace("\r", "\n")
+    parts = [part.strip() for part in text.splitlines()]
+    merged: List[str] = []
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        if part.endswith("-") and i + 1 < len(parts):
+            merged.append(part[:-1] + parts[i + 1].strip())
+            i += 2
+        else:
+            if part:
+                merged.append(part)
+            i += 1
+    return " ".join(x for x in merged if x).strip()
+
+
+def _formula_features(poly: Any, text: str) -> Dict[str, float]:
+    minx, miny, maxx, maxy = poly.bounds
+    plain = _plain_text_for_estimation(text)
+    chars_nonspace = max(1, len(re.sub(r"\s+", "", plain)))
+    words_count = max(1, len(_WORD_RE.findall(plain)))
+    bubble_width = max(1.0, float(maxx - minx))
+    bubble_height = max(1.0, float(maxy - miny))
+    return {
+        "bubble_width": bubble_width,
+        "bubble_height": bubble_height,
+        "bubble_area": bubble_width * bubble_height,
+        "bubble_aspect": max(0.05, bubble_width / max(bubble_height, 1e-6)),
+        "chars_nonspace": float(chars_nonspace),
+        "words_count": float(words_count),
+    }
+
+
+def _apply_power_formula(scale: float, coefficients: Dict[str, float], features: Dict[str, float]) -> float:
+    value = float(scale)
+    for name, power in coefficients.items():
+        value *= max(1e-6, float(features.get(name, 1.0))) ** float(power)
+    return float(value)
+
+
+def _predict_line_count(shape_class: str, features: Dict[str, float]) -> Optional[int]:
+    cls = _normalize_formula_class(shape_class)
+    if not cls:
+        return None
+    model = _LINE_COUNT_MODELS.get(cls)
+    if not model:
+        return None
+
+    predicted = _apply_power_formula(model["scale"], model["coefficients"], features)
+    if not math.isfinite(predicted):
+        return None
+
+    lines = int(round(predicted))
+    piecewise_map = _PIECEWISE_FONT_MODELS.get(cls, {})
+    max_lines = max(piecewise_map.keys(), default=7)
+    words_count = int(round(features.get("words_count", 1.0)))
+    chars_nonspace = int(round(features.get("chars_nonspace", 1.0)))
+
+    if chars_nonspace <= 10:
+        lines = min(lines, 2)
+    elif chars_nonspace <= 18:
+        lines = min(lines, 3)
+
+    upper_bound = max(1, min(max_lines, words_count + 1))
+    return max(1, min(lines, upper_bound))
+
+
+def _predict_font_size_from_old_work(shape_class: str, features: Dict[str, float]) -> Optional[Tuple[float, int, str]]:
+    cls = _normalize_formula_class(shape_class)
+    if not cls:
+        return None
+
+    predicted_lines = _predict_line_count(cls, features)
+    piecewise_map = _PIECEWISE_FONT_MODELS.get(cls, {})
+    class_model = _CLASS_FONT_MODELS.get(cls)
+    candidates: List[Tuple[float, str, int]] = []
+
+    if predicted_lines is not None and piecewise_map:
+        nearest_lines = min(piecewise_map.keys(), key=lambda n: (abs(n - predicted_lines), n))
+        piecewise_model = piecewise_map[nearest_lines]
+        piecewise_value = _apply_power_formula(piecewise_model["scale"], piecewise_model["coefficients"], features)
+        if math.isfinite(piecewise_value) and piecewise_value > 0:
+            candidates.append((piecewise_value, "piecewise", nearest_lines))
+
+    if class_model:
+        class_value = _apply_power_formula(class_model["scale"], class_model["coefficients"], features)
+        if math.isfinite(class_value) and class_value > 0:
+            candidates.append((class_value, "class", predicted_lines or 1))
+
+    if not candidates:
+        return None
+
+    if len(candidates) == 1:
+        size, source, lines = candidates[0]
+        return size, lines, source
+
+    candidates.sort(key=lambda item: 0 if item[1] == "piecewise" else 1)
+    piecewise_size, _, lines = candidates[0]
+    class_size = candidates[1][0]
+
+    if lines <= 1 and cls in ("speech", "background", "screams", "system", "speech_background"):
+        blended = min(piecewise_size, class_size * 1.05)
+        return blended, lines, "piecewise_blended"
+
+    return piecewise_size, lines, "piecewise"
 
 
 
@@ -427,31 +633,38 @@ def _estimate_font_size(poly: Any, text: str, dpi: float, shape_class: str = "sp
         return 12.0
         
     try:
+        features = _formula_features(poly, text)
+        char_count = int(features["chars_nonspace"])
+        formula_estimate = _predict_font_size_from_old_work(shape_class, features)
+        if formula_estimate:
+            formula_size_pt, predicted_lines, formula_source = formula_estimate
+            if math.isfinite(formula_size_pt) and formula_size_pt > 0:
+                if os.environ.get("MHELPER_DEBUG_FORMULA_ESTIMATE") == "1":
+                    print(
+                        f"[FORMULA_ESTIMATE] class={shape_class} lines={predicted_lines} "
+                        f"source={formula_source} size={formula_size_pt:.2f}pt",
+                        flush=True,
+                    )
+                return max(6.0, min(160.0, formula_size_pt))
+
         area_px = poly.area
-        char_count = len(text)
+        if area_px <= 0:
+            return 12.0
+
         if char_count == 0:
             return 12.0
-            
-        # Select density based on shape
+
         if shape_class in ("box", "frame", "rectangle", "square"):
             target_density = DENSITY_RECT
         elif shape_class in ("oval", "circle", "speech"):
             target_density = DENSITY_OVAL
         else:
             target_density = DENSITY_DEFAULT
-            
-        # K factor: Area per char ≈ 0.5 * FontSize_px^2
-        font_size_px = math.sqrt( (target_density * area_px) / (0.5 * char_count) )
-        
-        # Convert px to pt
-        font_size_pt = font_size_px * (72.0 / dpi)
 
-        # Short speech/thought replicas should not balloon up to the same
-        # density as longer text blocks.
+        font_size_px = math.sqrt((target_density * area_px) / (0.5 * char_count))
+        font_size_pt = font_size_px * (72.0 / dpi)
         font_size_pt *= _estimate_size_scale_for_text(shape_class, char_count)
-        
-        # Clamp reasonable values
-        return max(6.0, min(120.0, font_size_pt)) # Increased max to 120
+        return max(6.0, min(120.0, font_size_pt))
     except Exception:
         return 24.0  # Fallback
 

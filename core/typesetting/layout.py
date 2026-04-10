@@ -1080,6 +1080,15 @@ class ShapeTypesetter:
                 elif bubble_ar >= 5.0 and char_count >= 38:
                     score += 2500.0
             else:
+                if profile == "oval":
+                    long_single_penalty = 0.0
+                    if char_count >= 22 and bubble_ar < 2.6:
+                        long_single_penalty += 18000.0
+                    if word_count >= 4 and bubble_ar < 3.0:
+                        long_single_penalty += 12000.0
+                    if "-" in preprocessed_text and char_count >= 16 and bubble_ar < 3.4:
+                        long_single_penalty += 14000.0
+                    score += long_single_penalty
                 if char_count >= 18 or word_count >= 3:
                     score += 18000.0 if profile == "oval" else 12000.0
                 elif char_count >= 12:
