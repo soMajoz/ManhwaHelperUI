@@ -9,8 +9,11 @@ import os
 import sys
 import math
 import re
-from typing import List, Optional, Any, Tuple, Dict
+from types import SimpleNamespace
+from typing import List, Optional, Any, Tuple, Dict, Sequence
 from shapely.geometry import LineString
+
+from application.services.text_form_ml_ranker import load_ranker_model, score_candidate
 
 # Лог в файл и в буфер для UI
 DEBUG_LOG_PATH = os.path.join(
@@ -29,7 +32,111 @@ DENSITY_DEFAULT = 0.45
 # Отступ при авто-центрировании (Collision Padding)
 AUTO_CENTER_PADDING = 4.0
 
-_WORD_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", flags=re.UNICODE)
+_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*", flags=re.UNICODE)
+_SOFT_SHORT_WORDS = {
+    "и", "в", "во", "на", "но", "а", "с", "со", "к", "ко",
+    "по", "не", "да", "ну", "то", "ли", "же", "бы", "из", "от", "до",
+}
+
+
+def _flatten_text_for_forming(text: str) -> str:
+    """
+    Flattens editor/manual line-broken text back into one flowing sentence
+    before auto-forming. This prevents the layouter from inheriting old line
+    breaks and then adding a second generation of breaks on top of them.
+    """
+    if text is None:
+        return ""
+
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    if "\n" not in normalized:
+        return re.sub(r"[ \t\f\v]+", " ", normalized).strip()
+
+    paragraphs: List[str] = []
+    current_lines: List[str] = []
+
+    def _flush_lines(lines: List[str]) -> None:
+        if not lines:
+            return
+        merged = lines[0]
+        for line in lines[1:]:
+            if merged.endswith("-") and line and line[0].isalpha():
+                merged = merged[:-1] + line
+            else:
+                merged = f"{merged} {line}"
+        paragraphs.append(re.sub(r"\s+", " ", merged).strip())
+
+    for raw_line in normalized.split("\n"):
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if not line:
+            _flush_lines(current_lines)
+            current_lines = []
+            continue
+        current_lines.append(line)
+
+    _flush_lines(current_lines)
+    return " ".join(part for part in paragraphs if part).strip()
+
+
+def _sanitize_formatted_text(text: str) -> str:
+    """Removes accidental empty lines produced during reconstruction/escaping."""
+    if text is None:
+        return ""
+
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in normalized.split("\n")]
+    lines = [line for line in lines if line]
+    return "\r".join(lines)
+
+
+def _optical_center_y_from_polygon(poly: Any, fallback_center: float) -> float:
+    """
+    Computes an optical vertical center for irregular masks by weighting each
+    scanline by its usable width. This follows the main visual body better
+    than the raw bbox center, especially for scream bubbles.
+    """
+    if poly is None or not hasattr(poly, "bounds"):
+        return float(fallback_center)
+
+    try:
+        min_x, min_y, max_x, max_y = poly.bounds
+        if max_y <= min_y:
+            return float(fallback_center)
+
+        total_weight = 0.0
+        weighted_y = 0.0
+        centroid_y = float(getattr(poly.centroid, "y", fallback_center))
+
+        for idx in range(72):
+            t = (idx + 0.5) / 72.0
+            y = min_y + (max_y - min_y) * t
+            scan = LineString([(min_x - 4.0, y), (max_x + 4.0, y)])
+            inter = poly.intersection(scan)
+            if inter.is_empty:
+                continue
+
+            width = 0.0
+            if hasattr(inter, "geoms"):
+                for geom in inter.geoms:
+                    if hasattr(geom, "length"):
+                        width += float(geom.length)
+            elif hasattr(inter, "length"):
+                width = float(inter.length)
+
+            if width <= 0.0:
+                continue
+
+            weight = width * width
+            total_weight += weight
+            weighted_y += y * weight
+
+        if total_weight <= 0.0:
+            return float(fallback_center)
+
+        body_center_y = weighted_y / total_weight
+        return (body_center_y * 0.72) + (centroid_y * 0.28)
+    except Exception:
+        return float(fallback_center)
 
 _LINE_COUNT_MODELS: Dict[str, Dict[str, Any]] = {
     "background": {"scale": 0.144388, "coefficients": {"bubble_width": 0.0960, "bubble_height": 0.2338, "chars_nonspace": 0.1898, "words_count": 0.1368}},
@@ -40,6 +147,20 @@ _LINE_COUNT_MODELS: Dict[str, Dict[str, Any]] = {
     "system": {"scale": 0.962685, "coefficients": {"bubble_width": -0.3831, "bubble_height": 0.3133, "chars_nonspace": 0.3848, "words_count": 0.0933}},
     "thought": {"scale": 0.266123, "coefficients": {"bubble_width": -0.0324, "bubble_height": 0.1458, "chars_nonspace": 0.3962, "words_count": 0.2869}},
 }
+
+_NO_POST_CENTER_CLASSES = {"background", "speech_background", "system"}
+
+
+def centering_strategy_for_class(class_name: str, text: str = "") -> str:
+    """Return post-layout centering strategy for a bubble class."""
+    normalized = _normalize_formula_class(class_name) or (class_name or "").strip().lower()
+    if normalized in _NO_POST_CENTER_CLASSES:
+        return "none"
+    if normalized == "screams":
+        return "mask_center"
+    if _normalized_special_punctuation(text):
+        return "detection_center"
+    return "fast_alt"
 
 _CLASS_FONT_MODELS: Dict[str, Dict[str, Any]] = {
     "background": {"scale": 2.404878, "coefficients": {"bubble_width": 0.3938, "bubble_height": 0.4002, "chars_nonspace": -0.2576, "words_count": -0.1862, "bubble_aspect": -0.0064}},
@@ -243,6 +364,10 @@ def _layout_profile_for_shape(shape_class: str) -> Optional[str]:
     cls = (shape_class or "").strip().lower()
     if cls in ("speech", "oval", "circle", "radio", "thought"):
         return "oval"
+    if cls in ("square", "box", "frame", "rectangle"):
+        return "box"
+    if cls in ("screams",):
+        return "oval"
     if cls in ("background", "speech_background", "system"):
         return "background"
     return None
@@ -347,8 +472,1705 @@ def _preferred_line_count_for_layout(poly: Any, text: str, shape_class: str) -> 
     if not cls:
         return None
     features = _formula_features(poly, text)
-    return _predict_line_count(cls, features)
+    predicted = _predict_line_count(cls, features)
+    if predicted is None:
+        return None
 
+    if cls in ("speech", "thought"):
+        plain = _plain_text_for_estimation(text)
+        tokens = _WORD_RE.findall(plain)
+        token_lengths = [len(token) for token in tokens]
+        chars_nonspace = int(round(features.get("chars_nonspace", 0.0)))
+        words_count = len(tokens)
+        bubble_aspect = float(features.get("bubble_aspect", 1.0))
+
+        # Very short oval replicas from the corpus often prefer a 2-line manual
+        # shape when there is one long word, or a very short lead-in followed by
+        # a longer word ("Я / устала...", "Гу / Янджун?..").
+        if 8 <= chars_nonspace <= 18 and bubble_aspect <= 1.25:
+            if len(tokens) == 1 and max(token_lengths, default=0) >= 10:
+                predicted = max(predicted, 2)
+            elif len(tokens) == 2 and min(token_lengths, default=99) <= 3 and max(token_lengths, default=0) >= 5:
+                predicted = max(predicted, 2)
+
+        # A narrow speech-only correction for medium ovals that still come out
+        # one line too flat in the corpus ("На площади Мирового Древа...").
+        if cls == "speech" and predicted <= 3 and bubble_aspect <= 1.12:
+            if 36 <= chars_nonspace <= 40 and words_count >= 6:
+                predicted = 4
+
+        if cls == "speech" and predicted == 2 and 22 <= chars_nonspace <= 38 and bubble_aspect <= 1.40:
+            first_token_len = len(tokens[0]) if tokens else 0
+            if 4 <= words_count <= 5 and first_token_len <= 2:
+                predicted = 3
+
+        if cls == "speech" and len(tokens) == 2:
+            if max(token_lengths, default=0) <= 3 and (text or "").strip().endswith("..."):
+                predicted = 1
+
+        if cls == "thought":
+            if predicted >= 6 and bubble_aspect >= 1.18:
+                if 58 <= chars_nonspace <= 74 and words_count >= 11:
+                    predicted -= 1
+            elif predicted == 5 and bubble_aspect >= 1.18:
+                if 46 <= chars_nonspace <= 52 and 8 <= words_count <= 10:
+                    predicted = 4
+            elif predicted == 4:
+                # A very narrow thought-bubble correction for medium phrases
+                # where the formula tends to over-segment into 4 lines only by
+                # slicing a central long word. The old-work corpus does not
+                # materially use this feature band, so we keep it extremely
+                # specific.
+                if 40 <= chars_nonspace <= 42 and words_count == 5 and 1.18 <= bubble_aspect <= 1.23:
+                    predicted = 3
+
+        if cls == "speech" and len(tokens) == 2 and chars_nonspace <= 6:
+            if max(token_lengths, default=0) <= 3:
+                predicted = 1
+
+    if cls == "screams":
+        plain = _plain_text_for_estimation(text)
+        chars_nonspace = int(round(features.get("chars_nonspace", 0.0)))
+        words_count = len(_WORD_RE.findall(plain))
+        bubble_aspect = float(features.get("bubble_aspect", 1.0))
+
+        # Short multi-word exclamations in wide scream bubbles should stay
+        # punchy and avoid extra hyphen-driven rows.
+        if words_count == 2 and chars_nonspace <= 13 and bubble_aspect >= 1.72:
+            predicted = 1
+        elif 16 <= chars_nonspace <= 24 and 2 <= words_count <= 3 and bubble_aspect <= 1.75:
+            predicted = max(predicted, 2)
+        elif 24 <= chars_nonspace <= 34 and 4 <= words_count <= 5 and bubble_aspect <= 1.70:
+            predicted = max(predicted, 3)
+        elif 20 <= chars_nonspace <= 32 and 4 <= words_count <= 5 and bubble_aspect >= 1.48:
+            predicted = 2
+        elif 78 <= chars_nonspace <= 86 and 11 <= words_count <= 13 and 1.40 <= bubble_aspect <= 1.55:
+            predicted = 4
+        elif 18 <= chars_nonspace <= 28 and 3 <= words_count <= 4 and bubble_aspect <= 1.55:
+            predicted = max(predicted, 3)
+        elif 24 <= chars_nonspace <= 36 and words_count >= 5 and bubble_aspect <= 1.45:
+            predicted = max(predicted, 4)
+
+    return predicted
+
+
+def _shape_penalty_for_candidate(
+    shape_class: str,
+    lines_count: int,
+    placed_lines: Any,
+    formatted_text: str,
+    include_internal_score: bool = True,
+) -> float:
+    if not placed_lines or lines_count <= 0:
+        return 1e9
+
+    widths = [float(getattr(pl, "line_width_px", 0.0)) for pl in placed_lines if getattr(pl, "line_width_px", 0.0) > 0]
+    if not widths:
+        return 1e9
+
+    max_w = max(widths)
+    ratios = [w / max_w for w in widths]
+    penalty = 0.0
+    cls = (shape_class or "").strip().lower()
+    lines = [line.strip() for line in (formatted_text or "").replace("\r", "\n").split("\n") if line.strip()]
+
+    if cls in ("speech", "oval", "circle", "radio", "thought"):
+        if len(ratios) >= 3:
+            mid = len(ratios) // 2
+            for i in range(mid):
+                if ratios[i] > ratios[i + 1]:
+                    penalty += (ratios[i] - ratios[i + 1]) * 1200.0
+            for i in range(mid, len(ratios) - 1):
+                if ratios[i] < ratios[i + 1]:
+                    penalty += (ratios[i + 1] - ratios[i]) * 1200.0
+        if len(ratios) >= 2 and ratios[-1] < 0.34:
+            penalty += (0.34 - ratios[-1]) * 2800.0
+        if lines_count >= 4 and lines:
+            first_words = [w for w in _WORD_RE.findall(lines[0])]
+            first_ratio = ratios[0] if ratios else 0.0
+            if len(first_words) >= 2 and first_ratio > 0.70:
+                penalty += (first_ratio - 0.70) * 6500.0
+            if len(first_words) >= 3:
+                penalty += 4200.0
+        if placed_lines and getattr(placed_lines[0], "ends_with_hyphen", False):
+            first_words = [w for w in _WORD_RE.findall(lines[0])] if lines else []
+            penalty += 1400.0
+            if len(first_words) >= 2:
+                penalty += 2200.0
+            if len(first_words) >= 3:
+                penalty += 5200.0
+            if lines_count <= 2:
+                penalty += 7200.0
+        if lines_count >= 4 and lines:
+            inner_single_word_lines = 0
+            for line in lines[1:-1]:
+                words = [w for w in _WORD_RE.findall(line)]
+                compact_len = len(re.sub(r"\s+", "", line))
+                if len(words) == 1:
+                    inner_single_word_lines += 1
+                    if compact_len <= 8:
+                        penalty += 2400.0
+                    if line.endswith("-"):
+                        penalty += 4200.0
+            if inner_single_word_lines >= 2:
+                penalty += (inner_single_word_lines - 1) * 7800.0
+    elif cls == "square":
+        spread = max(ratios) - min(ratios)
+        penalty += spread * 2600.0
+
+        for i in range(len(ratios) - 1):
+            jump = abs(ratios[i + 1] - ratios[i])
+            if jump > 0.12:
+                penalty += (jump - 0.12) * 7000.0
+
+        if len(ratios) == 2:
+            pair_gap = abs(ratios[0] - ratios[1])
+            penalty += pair_gap * 5000.0
+            if ratios[0] > 0.94 and ratios[1] < 0.82:
+                penalty += (ratios[0] - ratios[1]) * 14000.0
+
+        if len(ratios) >= 3:
+            for i in range(1, len(ratios) - 1):
+                if ratios[i] < 0.78:
+                    penalty += (0.78 - ratios[i]) * 6000.0
+            if ratios[-1] < 0.72:
+                penalty += (0.72 - ratios[-1]) * 8000.0
+            if ratios[0] > 0.96 and ratios[-1] < 0.76:
+                penalty += (ratios[0] - ratios[-1]) * 10000.0
+
+        if placed_lines and getattr(placed_lines[0], "ends_with_hyphen", False) and len(lines) <= 2:
+            penalty += 4500.0
+    elif cls == "screams":
+        spread = max(ratios) - min(ratios)
+        penalty += spread * 1600.0
+
+        for i in range(len(ratios) - 1):
+            jump = abs(ratios[i + 1] - ratios[i])
+            if jump > 0.16:
+                penalty += (jump - 0.16) * 3200.0
+
+        if len(ratios) >= 3:
+            for i in range(1, len(ratios) - 1):
+                inner = ratios[i]
+                neighbor_floor = min(ratios[i - 1], ratios[i + 1])
+                valley = neighbor_floor - inner
+                if valley > 0.14:
+                    penalty += (valley - 0.14) * 6200.0
+
+                if inner < 0.72 and neighbor_floor > 0.84:
+                    penalty += (0.72 - inner) * 4200.0
+
+            if len(ratios) == 3:
+                center = ratios[1]
+                side_min = min(ratios[0], ratios[2])
+                if center < side_min - 0.18:
+                    penalty += (side_min - center - 0.18) * 9000.0
+
+        if len(ratios) >= 2 and ratios[-1] < 0.34:
+            penalty += (0.34 - ratios[-1]) * 1800.0
+        if len(ratios) >= 2 and ratios[0] > 0.92 and ratios[-1] < 0.72:
+            penalty += (ratios[0] - ratios[-1]) * 4800.0
+    else:
+        spread = max(ratios) - min(ratios)
+        penalty += spread * 1400.0
+        for i in range(len(ratios) - 1):
+            jump = abs(ratios[i + 1] - ratios[i])
+            if jump > 0.18:
+                penalty += (jump - 0.18) * 2400.0
+        if len(ratios) >= 2 and ratios[-1] < 0.38:
+            penalty += (0.38 - ratios[-1]) * 2200.0
+
+    for idx, line in enumerate(lines):
+        words = [w for w in _WORD_RE.findall(line)]
+        if 0 < idx < len(lines) - 1 and len(words) <= 1 and len(line.replace(" ", "")) <= 4:
+            penalty += 1800.0
+
+    if include_internal_score:
+        score_attr = getattr(placed_lines[0], "_shape_score", None)
+        if isinstance(score_attr, (int, float)) and math.isfinite(score_attr):
+            penalty += float(score_attr) * 0.02
+
+        tier_attr = getattr(placed_lines[0], "_shape_tier", None)
+        if isinstance(tier_attr, (int, float)):
+            penalty += max(0.0, float(tier_attr) - 1.0) * 800.0
+
+    return penalty
+
+
+def _candidate_rank(
+    shape_class: str,
+    preferred_line_count: Optional[int],
+    font_size: float,
+    lines_count: int,
+    placed_lines: Any,
+    formatted_text: str,
+    poly: Any = None,
+) -> Tuple[float, float, float, float]:
+    if preferred_line_count is None:
+        line_miss = 0.0
+        asymmetry = 0.0
+    else:
+        line_delta = float(lines_count) - float(preferred_line_count)
+        plain = _plain_text_for_estimation(formatted_text)
+        chars_nonspace = len(re.sub(r"\s+", "", plain))
+        words_count = len(_WORD_RE.findall(plain))
+        cls = _normalize_formula_class(shape_class)
+        dense_oval_text = (
+            cls in ("speech", "thought")
+            and preferred_line_count >= 4
+            and chars_nonspace >= 48
+            and words_count >= 7
+        )
+
+        if dense_oval_text and line_delta > 0:
+            line_miss = line_delta * 0.45
+            asymmetry = line_delta * 0.05
+        elif dense_oval_text and line_delta < 0:
+            line_miss = abs(line_delta) * 1.15
+            asymmetry = 0.0
+        else:
+            line_miss = abs(line_delta)
+            asymmetry = max(0.0, line_delta) * 0.25
+
+    shape_penalty = _shape_penalty_for_candidate(shape_class, lines_count, placed_lines, formatted_text)
+    cls = _normalize_formula_class(shape_class)
+    if cls == "background" and poly is not None and placed_lines:
+        try:
+            avg_fill, max_fill, vertical_fill = _background_coverage_metrics(poly, placed_lines)
+            if max_fill > 0.0 or vertical_fill > 0.0:
+                coverage_penalty = (1.0 - avg_fill) * 2600.0 + (1.0 - max_fill) * 1800.0 + (1.0 - vertical_fill) * 2200.0
+                return (line_miss, coverage_penalty, shape_penalty, -float(font_size))
+        except Exception:
+            pass
+
+    return (line_miss, asymmetry, shape_penalty, -float(font_size))
+
+
+def _background_coverage_metrics(poly: Any, placed_lines: Any) -> Tuple[float, float, float]:
+    if poly is None or not placed_lines:
+        return (0.0, 0.0, 0.0)
+
+    try:
+        minx, miny, maxx, maxy = poly.bounds
+        bbox_w = max(1.0, float(maxx - minx))
+        bbox_h = max(1.0, float(maxy - miny))
+        widths = [
+            float(getattr(pl, "line_width_px", 0.0))
+            for pl in placed_lines
+            if getattr(pl, "line_width_px", 0.0) > 0
+        ]
+        if not widths:
+            return (0.0, 0.0, 0.0)
+
+        avg_fill = sum(min(1.0, w / bbox_w) for w in widths) / len(widths)
+        max_fill = min(1.0, max(widths) / bbox_w)
+
+        baselines = [float(getattr(pl, "baseline_y", 0.0)) for pl in placed_lines]
+        if len(baselines) >= 2:
+            leading_px = (max(baselines) - min(baselines)) / max(1, len(baselines) - 1)
+        else:
+            leading_px = bbox_h * 0.55
+        text_h = max(leading_px, len(placed_lines) * leading_px)
+        vertical_fill = min(1.0, text_h / bbox_h)
+        return (avg_fill, max_fill, vertical_fill)
+    except Exception:
+        return (0.0, 0.0, 0.0)
+
+
+def _build_sample_sizes(estimated_size: float, min_font_size: float, max_font_size: float) -> List[float]:
+    current_size = max(min_font_size, min(max_font_size, estimated_size))
+    sample_top = min(max_font_size, max(current_size, estimated_size * 1.12))
+    sample_sizes = {round(current_size, 2), round(min_font_size, 2), round(sample_top, 2)}
+    if sample_top - min_font_size > 0.25:
+        for i in range(12):
+            frac = i / 11.0
+            sample_sizes.add(round(min_font_size + (sample_top - min_font_size) * frac, 2))
+    return sorted(sample_sizes, reverse=True)
+
+
+def _line_ratio_stats(placed_lines: Any) -> Dict[str, float]:
+    widths = [float(getattr(pl, "line_width_px", 0.0)) for pl in placed_lines if getattr(pl, "line_width_px", 0.0) > 0]
+    if not widths:
+        return {
+            "ratio_min": 0.0,
+            "ratio_avg": 0.0,
+            "ratio_first": 0.0,
+            "ratio_last": 0.0,
+            "ratio_center": 0.0,
+            "ratio_spread": 0.0,
+            "ratio_max_jump": 0.0,
+            "ratio_valley": 0.0,
+        }
+
+    max_w = max(widths)
+    if max_w <= 0:
+        max_w = 1.0
+    ratios = [w / max_w for w in widths]
+    max_jump = 0.0
+    for i in range(len(ratios) - 1):
+        max_jump = max(max_jump, abs(ratios[i + 1] - ratios[i]))
+
+    valley = 0.0
+    for i in range(1, len(ratios) - 1):
+        valley = max(valley, min(ratios[i - 1], ratios[i + 1]) - ratios[i])
+
+    return {
+        "ratio_min": min(ratios),
+        "ratio_avg": sum(ratios) / len(ratios),
+        "ratio_first": ratios[0],
+        "ratio_last": ratios[-1],
+        "ratio_center": ratios[len(ratios) // 2],
+        "ratio_spread": max(ratios) - min(ratios),
+        "ratio_max_jump": max_jump,
+        "ratio_valley": max(0.0, valley),
+    }
+
+
+def _candidate_feature_dict(
+    shape_class: str,
+    preferred_line_count: Optional[int],
+    font_size: float,
+    lines_count: int,
+    placed_lines: Any,
+    formatted_text: str,
+    poly: Any,
+    rank: Tuple[float, float, float, float],
+) -> Dict[str, float]:
+    plain = _plain_text_for_estimation(formatted_text)
+    words = _WORD_RE.findall(plain)
+    chars_nonspace = len(re.sub(r"\s+", "", plain))
+    lines = [line.strip() for line in (formatted_text or "").replace("\r", "\n").split("\n") if line.strip()]
+    longest_line_chars = max((len(re.sub(r"\s+", "", line.rstrip("-"))) for line in lines), default=0)
+    avg_line_chars = (
+        sum(len(re.sub(r"\s+", "", line.rstrip("-"))) for line in lines) / max(1, len(lines))
+        if lines else 0.0
+    )
+    hyphen_count = float(sum(1 for line in lines if line.endswith("-")))
+    short_inner_count = 0.0
+    for idx, line in enumerate(lines):
+        if 0 < idx < len(lines) - 1:
+            line_words = _WORD_RE.findall(line)
+            if len(line_words) <= 1 and len(line.replace(" ", "")) <= 4:
+                short_inner_count += 1.0
+
+    minx, miny, maxx, maxy = poly.bounds
+    bubble_width = max(1.0, float(maxx - minx))
+    bubble_height = max(1.0, float(maxy - miny))
+    bubble_aspect = bubble_width / max(1.0, bubble_height)
+    avg_fill, max_fill, vertical_fill = _background_coverage_metrics(poly, placed_lines)
+    ratio_stats = _line_ratio_stats(placed_lines)
+    cls = _normalize_formula_class(shape_class) or "unknown"
+
+    features: Dict[str, float] = {
+        "font_size": float(font_size),
+        "lines_count": float(lines_count),
+        "preferred_line_count": float(preferred_line_count or 0.0),
+        "line_delta": float(lines_count - (preferred_line_count or lines_count)),
+        "heur_line_miss": float(rank[0]),
+        "heur_asymmetry": float(rank[1]),
+        "heur_shape_penalty": float(rank[2]),
+        "bubble_width": bubble_width,
+        "bubble_height": bubble_height,
+        "bubble_aspect": bubble_aspect,
+        "bubble_area": bubble_width * bubble_height,
+        "chars_nonspace": float(chars_nonspace),
+        "words_count": float(len(words)),
+        "longest_line_chars": float(longest_line_chars),
+        "avg_line_chars": float(avg_line_chars),
+        "hyphen_count": hyphen_count,
+        "first_line_hyphen": 1.0 if placed_lines and getattr(placed_lines[0], "ends_with_hyphen", False) else 0.0,
+        "short_inner_count": short_inner_count,
+        "avg_fill": float(avg_fill),
+        "max_fill": float(max_fill),
+        "vertical_fill": float(vertical_fill),
+    }
+    features.update(ratio_stats)
+    features["cls_background"] = 1.0 if cls == "background" else 0.0
+    features["cls_screams"] = 1.0 if cls == "screams" else 0.0
+    features["cls_speech"] = 1.0 if cls == "speech" else 0.0
+    features["cls_speech_background"] = 1.0 if cls == "speech_background" else 0.0
+    features["cls_square"] = 1.0 if cls == "square" else 0.0
+    features["cls_system"] = 1.0 if cls == "system" else 0.0
+    features["cls_thought"] = 1.0 if cls == "thought" else 0.0
+    return features
+
+
+def _normalize_guardrail_token(token: str) -> str:
+    return token.strip(".,!?;:()[]{}\"'«»…-—–").lower()
+
+
+def _build_guardrail_features(
+    class_name: str,
+    formatted_text: str,
+    base_features: Dict[str, float],
+    mode: str,
+) -> Dict[str, float]:
+    lines = [line for line in formatted_text.replace("\r", "\n").split("\n") if line]
+    words_by_line = [_WORD_RE.findall(line) for line in lines]
+    norm_words = [[_normalize_guardrail_token(word) for word in words] for words in words_by_line]
+    line_word_counts = [len(words) for words in words_by_line]
+    line_char_counts = [len(re.sub(r"\s+", "", line.rstrip("-"))) for line in lines]
+    cls = _normalize_formula_class(class_name) or (class_name or "").strip().lower()
+
+    first_word_count = float(line_word_counts[0]) if line_word_counts else 0.0
+    last_word_count = float(line_word_counts[-1]) if line_word_counts else 0.0
+    first_char_count = float(line_char_counts[0]) if line_char_counts else 0.0
+    last_char_count = float(line_char_counts[-1]) if line_char_counts else 0.0
+
+    inner_single_word_count = 0.0
+    inner_short_service_count = 0.0
+    inner_short_line_count = 0.0
+    for idx, words in enumerate(norm_words):
+        if idx == 0 or idx == len(norm_words) - 1:
+            continue
+        if len(words) <= 1:
+            inner_single_word_count += 1.0
+        if words and len(words) == 1 and (words[0] in _SOFT_SHORT_WORDS or len(words[0]) <= 3):
+            inner_short_service_count += 1.0
+        if idx < len(line_char_counts) and line_char_counts[idx] <= 4:
+            inner_short_line_count += 1.0
+
+    ratio_first = float(base_features.get("ratio_first", 0.0))
+    ratio_last = float(base_features.get("ratio_last", 0.0))
+    ratio_center = float(base_features.get("ratio_center", 0.0))
+    ratio_spread = float(base_features.get("ratio_spread", 0.0))
+    ratio_max_jump = float(base_features.get("ratio_max_jump", 0.0))
+    ratio_valley = float(base_features.get("ratio_valley", 0.0))
+    avg_fill = float(base_features.get("avg_fill", 0.0))
+    vertical_fill = float(base_features.get("vertical_fill", 0.0))
+    lines_count = float(base_features.get("lines_count", 0.0))
+    bubble_aspect = float(base_features.get("bubble_aspect", 1.0))
+    hyphen_count = float(base_features.get("hyphen_count", 0.0))
+
+    tail_gap = max(0.0, ratio_center - ratio_last)
+    top_gap = max(0.0, ratio_first - ratio_center)
+    bottom_bump = max(0.0, ratio_last - ratio_center)
+    fill_balance_gap = abs(avg_fill - vertical_fill)
+
+    very_long_first_line_flag = 1.0 if lines_count >= 3 and ratio_first >= 0.92 and first_word_count >= 3 else 0.0
+    weak_tail_flag = 1.0 if lines_count >= 3 and ratio_last <= 0.50 else 0.0
+    hourglass_flag = 1.0 if lines_count >= 3 and ratio_valley >= 0.22 else 0.0
+    underfilled_box_flag = 1.0 if cls in ("square", "background", "system") and avg_fill < 0.55 else 0.0
+    overline_background_flag = 1.0 if cls in ("background", "system") and ((bubble_aspect >= 4.0 and lines_count > 2) or (bubble_aspect >= 2.6 and lines_count > 3)) else 0.0
+
+    return {
+        "mode_default": 1.0 if mode == "proportional_default" else 0.0,
+        "mode_neutral": 1.0 if mode == "proportional_neutral" else 0.0,
+        "mode_generic": 1.0 if str(mode).startswith("generic") else 0.0,
+        "first_word_count": first_word_count,
+        "last_word_count": last_word_count,
+        "first_char_count": first_char_count,
+        "last_char_count": last_char_count,
+        "inner_single_word_count": inner_single_word_count,
+        "inner_short_service_count": inner_short_service_count,
+        "inner_short_line_count": inner_short_line_count,
+        "tail_gap": tail_gap,
+        "top_gap": top_gap,
+        "bottom_bump": bottom_bump,
+        "fill_balance_gap": fill_balance_gap,
+        "very_long_first_line_flag": very_long_first_line_flag,
+        "weak_tail_flag": weak_tail_flag,
+        "hourglass_flag": hourglass_flag,
+        "underfilled_box_flag": underfilled_box_flag,
+        "overline_background_flag": overline_background_flag,
+        "service_word_density": inner_short_service_count / max(1.0, lines_count),
+        "hyphen_per_line": hyphen_count / max(1.0, lines_count),
+        "box_jump_pressure": ratio_max_jump * ratio_spread,
+    }
+
+
+def _compute_guardrail_penalty(class_name: str, features: Dict[str, float]) -> Tuple[float, bool]:
+    cls = _normalize_formula_class(class_name) or (class_name or "").strip().lower()
+    lines_count = float(features.get("lines_count", 0.0))
+    preferred_line_count = float(features.get("preferred_line_count", 0.0))
+    line_delta = float(features.get("line_delta", 0.0))
+    ratio_first = float(features.get("ratio_first", 0.0))
+    ratio_last = float(features.get("ratio_last", 0.0))
+    ratio_center = float(features.get("ratio_center", 0.0))
+    ratio_spread = float(features.get("ratio_spread", 0.0))
+    ratio_max_jump = float(features.get("ratio_max_jump", 0.0))
+    ratio_valley = float(features.get("ratio_valley", 0.0))
+    avg_fill = float(features.get("avg_fill", 0.0))
+    vertical_fill = float(features.get("vertical_fill", 0.0))
+    bubble_aspect = float(features.get("bubble_aspect", 1.0))
+    chars_nonspace = float(features.get("chars_nonspace", 0.0))
+    words_count = float(features.get("words_count", 0.0))
+    hyphen_count = float(features.get("hyphen_count", 0.0))
+    inner_short_service_count = float(features.get("inner_short_service_count", 0.0))
+    inner_short_line_count = float(features.get("inner_short_line_count", 0.0))
+    very_long_first_line_flag = float(features.get("very_long_first_line_flag", 0.0))
+    weak_tail_flag = float(features.get("weak_tail_flag", 0.0))
+    hourglass_flag = float(features.get("hourglass_flag", 0.0))
+    overline_background_flag = float(features.get("overline_background_flag", 0.0))
+    tail_gap = float(features.get("tail_gap", 0.0))
+    top_gap = float(features.get("top_gap", 0.0))
+    mode_generic = float(features.get("mode_generic", 0.0))
+    mode_neutral = float(features.get("mode_neutral", 0.0))
+    under_target = max(0.0, -line_delta)
+    over_target = max(0.0, line_delta)
+
+    penalty = 0.0
+    blocked = False
+
+    if cls == "square":
+        penalty += max(0.0, ratio_spread - 0.22) * 16.0
+        penalty += max(0.0, ratio_max_jump - 0.18) * 18.0
+        penalty += weak_tail_flag * 8.0
+        penalty += very_long_first_line_flag * 7.0
+        penalty += max(0.0, tail_gap - 0.18) * 12.0
+        if lines_count >= 3 and ratio_last < 0.40:
+            blocked = True
+        if ratio_max_jump > 0.42:
+            blocked = True
+        if ratio_first > 0.97 and ratio_last < 0.72 and lines_count >= 2:
+            blocked = True
+    elif cls in ("background", "system"):
+        penalty += max(0.0, 0.62 - avg_fill) * 18.0
+        penalty += max(0.0, 0.40 - vertical_fill) * 18.0
+        penalty += overline_background_flag * 12.0
+        penalty += hyphen_count * (4.0 if cls == "background" else 5.0)
+        if words_count >= 5 and hyphen_count >= 1:
+            penalty += hyphen_count * 3.0
+        if preferred_line_count >= 2 and chars_nonspace <= 22:
+            penalty += over_target * 4.0
+        if overline_background_flag > 0.5 and avg_fill < 0.52:
+            blocked = True
+        if hyphen_count >= 2 and bubble_aspect >= 3.0:
+            blocked = True
+    elif cls in ("speech", "thought"):
+        penalty += inner_short_service_count * 8.0
+        penalty += inner_short_line_count * 6.0
+        penalty += max(0.0, ratio_valley - 0.24) * 12.0
+        penalty += max(0.0, ratio_max_jump - 0.30) * 8.0
+        penalty += very_long_first_line_flag * 4.0
+        penalty += max(0.0, top_gap - 0.18) * 7.0
+        if preferred_line_count >= 3:
+            penalty += under_target * (4.5 if cls == "speech" else 5.0)
+        if chars_nonspace <= 18 and words_count <= 3:
+            penalty += over_target * 5.0
+        if mode_generic > 0.5 and preferred_line_count >= 3 and under_target >= 1.0:
+            penalty += 3.0
+        if mode_neutral > 0.5 and under_target >= 1.0:
+            penalty -= 1.0
+        penalty += max(0.0, hyphen_count - max(2.0, lines_count - 1.0)) * 2.5
+        if inner_short_service_count >= 2 or inner_short_line_count >= 2:
+            blocked = True
+        if ratio_valley > 0.38 and inner_short_line_count >= 1:
+            blocked = True
+    elif cls == "screams":
+        penalty += hourglass_flag * 8.0
+        penalty += max(0.0, ratio_valley - 0.20) * 12.0
+        penalty += max(0.0, 0.48 - ratio_center) * 8.0
+        if ratio_valley > 0.34 and lines_count >= 3:
+            blocked = True
+
+    return penalty, blocked
+
+
+def _candidate_sort_key(candidate: Dict[str, Any]) -> Tuple[float, float, float, float]:
+    rank = candidate["rank"]
+    return (
+        float(rank[0]),
+        float(rank[1]),
+        float(rank[2]),
+        -float(candidate["font_size"]),
+    )
+
+
+def _shape_roughness_score(features: Dict[str, float]) -> float:
+    ratio_spread = float(features.get("ratio_spread", 0.0))
+    ratio_max_jump = float(features.get("ratio_max_jump", 0.0))
+    ratio_valley = float(features.get("ratio_valley", 0.0))
+    top_gap = float(features.get("top_gap", 0.0))
+    tail_gap = float(features.get("tail_gap", 0.0))
+    return (
+        ratio_spread * 8.0
+        + ratio_max_jump * 10.0
+        + ratio_valley * 12.0
+        + max(0.0, top_gap - 0.12) * 8.0
+        + max(0.0, tail_gap - 0.18) * 6.0
+    )
+
+
+def _fit_shape_candidate(
+    typesetter: Any,
+    atoms: List[Any],
+    cum_advances: List[float],
+    line_positions: List[Tuple[float, float]],
+    n: int,
+    justify: str,
+    margin: float,
+    preprocessed_text: str,
+    profile: str,
+    preferred_line_count: Optional[int],
+    shape_candidate: Tuple[int, float, int, List[Tuple[int, int]], List[bool]],
+) -> Optional[List[Any]]:
+    tier, score, best_n_lines, best_ranges, best_hyphen_flags = shape_candidate
+    max_possible_lines = len(line_positions)
+    start_idx = (max_possible_lines - best_n_lines) // 2
+    start_idx = max(0, min(start_idx, max_possible_lines - best_n_lines))
+    selected_lines = line_positions[start_idx:start_idx + best_n_lines]
+
+    candidate_fits = True
+    for li, (rstart, rend) in enumerate(best_ranges):
+        if rstart >= rend or li >= len(selected_lines):
+            continue
+        _, avail_w = selected_lines[li]
+        usable_w = avail_w - 2 * margin
+        if usable_w <= 0:
+            candidate_fits = False
+            break
+
+        te = rend
+        while te > rstart and te - 1 < n and atoms[te - 1].is_space:
+            te -= 1
+        visual_w = cum_advances[te] - cum_advances[rstart]
+        if li < len(best_hyphen_flags) and best_hyphen_flags[li]:
+            visual_w += typesetter.hyphen_width_px
+        if visual_w > usable_w * 1.01:
+            candidate_fits = False
+            break
+
+    if not candidate_fits:
+        return None
+
+    result: List[Any] = []
+    for line_i, (start, end) in enumerate(best_ranges):
+        if start >= end or line_i >= len(selected_lines):
+            continue
+        by, _avail_w = selected_lines[line_i]
+        line_atoms = atoms[start:end]
+        is_hyphenated = line_i < len(best_hyphen_flags) and best_hyphen_flags[line_i]
+
+        visual_atoms = list(line_atoms)
+        while visual_atoms and visual_atoms[-1].is_space:
+            visual_atoms = visual_atoms[:-1]
+
+        line_w = sum(a.advance_px for a in visual_atoms)
+        if is_hyphenated:
+            line_w += typesetter.hyphen_width_px
+
+        seg = _slice_polygon_at_y(typesetter.polygon, by)
+        if seg is None:
+            seg = (0.0, line_w)
+
+        usable_left = seg[0] + margin
+        usable_right = seg[1] - margin
+        usable_w = usable_right - usable_left
+
+        if justify == "left":
+            start_x = usable_left
+        elif justify == "right":
+            start_x = usable_right - line_w
+        else:
+            start_x = usable_left + (usable_w - line_w) * 0.5
+
+        result.append(
+            SimpleNamespace(
+                baseline_y=by,
+                start_x=start_x,
+                atoms=line_atoms,
+                line_width_px=line_w,
+                ends_with_hyphen=is_hyphenated,
+            )
+        )
+
+    num_placed = len(result)
+    char_count = len(preprocessed_text)
+    if profile == "oval":
+        try:
+            minx, miny, maxx, maxy = typesetter.polygon.bounds
+            h = maxy - miny
+            w = maxx - minx
+            bubble_ar = w / h if h > 0 else 1.0
+            min_lines_expected = 1
+            if preferred_line_count is not None:
+                min_lines_expected = max(min_lines_expected, int(preferred_line_count) - 1)
+            if bubble_ar < 1.1 and char_count > 15:
+                min_lines_expected = max(min_lines_expected, 2)
+            if bubble_ar < 0.8 and char_count > 25:
+                min_lines_expected = max(min_lines_expected, 3)
+            if num_placed < min_lines_expected:
+                return None
+        except Exception:
+            pass
+
+    for placed in result:
+        setattr(placed, "_shape_tier", tier)
+        setattr(placed, "_shape_score", score)
+    return result
+
+
+def _build_valid_breaks_for_generator(
+    n: int,
+    break_candidates: Sequence[Tuple[int, bool]],
+) -> List[Tuple[int, bool]]:
+    valid_breaks: List[Tuple[int, bool]] = []
+    seen_ends: set = set()
+    for end_excl, is_hyph in break_candidates:
+        if end_excl <= 0 or end_excl > n:
+            continue
+        if end_excl in seen_ends and not is_hyph:
+            continue
+        seen_ends.add(end_excl)
+        valid_breaks.append((end_excl, is_hyph))
+    if n not in seen_ends:
+        valid_breaks.append((n, False))
+    valid_breaks.sort(key=lambda x: x[0])
+    return valid_breaks
+
+
+def _ranges_to_bp_chain_for_generator(
+    valid_breaks: Sequence[Tuple[int, bool]],
+    ranges: Sequence[Tuple[int, int]],
+    hyphen_flags: Sequence[bool],
+) -> Optional[List[int]]:
+    chain: List[int] = []
+    search_start = 0
+    for line_idx, (_start, end_excl) in enumerate(ranges):
+        is_hyph = bool(hyphen_flags[line_idx]) if line_idx < len(hyphen_flags) else False
+        found = -1
+        for bp_idx in range(search_start, len(valid_breaks)):
+            if valid_breaks[bp_idx] == (end_excl, is_hyph):
+                found = bp_idx
+                break
+        if found < 0:
+            return None
+        chain.append(found)
+        search_start = found + 1
+    return chain
+
+
+def _bp_chain_to_ranges_for_generator(
+    atoms: List[Any],
+    n: int,
+    valid_breaks: Sequence[Tuple[int, bool]],
+    bp_chain: Sequence[int],
+) -> Tuple[List[Tuple[int, int]], List[bool]]:
+    def get_content_start(atom_idx: int) -> int:
+        s = atom_idx
+        while s < n and atoms[s].is_space:
+            s += 1
+        return s
+
+    lines_ranges: List[Tuple[int, int]] = []
+    hyphen_flags: List[bool] = []
+    content_start = 0
+    for bp_i in bp_chain:
+        end, hyph = valid_breaks[bp_i]
+        actual_start = get_content_start(content_start)
+        if actual_start > end:
+            actual_start = content_start
+        if actual_start >= end:
+            return [], []
+        lines_ranges.append((actual_start, end))
+        hyphen_flags.append(hyph)
+        content_start = end
+    return lines_ranges, hyphen_flags
+
+
+def _should_use_generator_topk(shape_class: str, profile: str) -> bool:
+    cls = _normalize_formula_class(shape_class) or (shape_class or "").strip().lower()
+    return profile == "oval" and cls in {"speech", "thought", "screams"}
+
+
+def _generate_local_shape_variants_for_generator(
+    typesetter: Any,
+    atoms: List[Any],
+    n: int,
+    cum_advances: List[float],
+    valid_breaks: Sequence[Tuple[int, bool]],
+    base_candidate: Tuple[int, float, int, List[Tuple[int, int]], List[bool]],
+    profile: str,
+    target_ratios: Sequence[float],
+    target_aspect_ratio: float,
+    preprocessed_text: str,
+    bubble_h: float,
+    bubble_w: float,
+    preferred_line_count: Optional[int],
+    max_local_variants: int = 24,
+) -> List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
+    _tier, _score, trial_n, ranges, hyphen_flags = base_candidate
+    if trial_n <= 1 or len(ranges) != trial_n:
+        return []
+
+    bp_chain = _ranges_to_bp_chain_for_generator(valid_breaks, ranges, hyphen_flags)
+    if not bp_chain:
+        return []
+
+    is_single_word = len(preprocessed_text.split()) <= 1
+    is_short_sentence = len(preprocessed_text) < 45
+    variants: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = []
+    seen_signatures = {
+        tuple((end, bool(hyphen_flags[idx]) if idx < len(hyphen_flags) else False) for idx, (_start, end) in enumerate(ranges))
+    }
+
+    def evaluate_chain(trial_chain: Sequence[int]) -> Optional[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
+        trial_ranges, trial_hyphen_flags = _bp_chain_to_ranges_for_generator(atoms, n, valid_breaks, trial_chain)
+        if not trial_ranges or len(trial_ranges) != trial_n:
+            return None
+
+        signature = tuple(
+            (end, bool(trial_hyphen_flags[idx]) if idx < len(trial_hyphen_flags) else False)
+            for idx, (_start, end) in enumerate(trial_ranges)
+        )
+        if signature in seen_signatures:
+            return None
+
+        eval_res = typesetter._evaluate_candidate_v2(
+            trial_n,
+            trial_ranges,
+            trial_hyphen_flags,
+            profile,
+            list(target_ratios),
+            atoms,
+            n,
+            cum_advances,
+            target_aspect_ratio,
+            is_single_word,
+            is_short_sentence,
+            preprocessed_text,
+            bubble_h,
+            bubble_w,
+            typesetter.leading_px,
+            preferred_line_count,
+        )
+        if eval_res:
+            seen_signatures.add(signature)
+            variants.append(eval_res)
+            return eval_res
+        return None
+
+    for line_idx in range(trial_n - 1):
+        current_bp = bp_chain[line_idx]
+        prev_bp = bp_chain[line_idx - 1] if line_idx > 0 else -1
+        next_bp = bp_chain[line_idx + 1] if line_idx + 1 < trial_n else len(valid_breaks) - 1
+        for delta in (-2, -1, 1, 2):
+            new_bp = current_bp + delta
+            if new_bp <= prev_bp or new_bp >= next_bp:
+                continue
+            trial_chain = list(bp_chain)
+            trial_chain[line_idx] = new_bp
+            if evaluate_chain(trial_chain) and len(variants) >= max_local_variants:
+                return variants
+
+    if trial_n >= 3:
+        pair_deltas = (-1, 1)
+        for left_idx in range(trial_n - 2):
+            for right_idx in range(left_idx + 1, trial_n - 1):
+                for left_delta in pair_deltas:
+                    for right_delta in pair_deltas:
+                        trial_chain = list(bp_chain)
+                        trial_chain[left_idx] = bp_chain[left_idx] + left_delta
+                        trial_chain[right_idx] = bp_chain[right_idx] + right_delta
+                        if any(bp < 0 or bp >= len(valid_breaks) for bp in trial_chain):
+                            continue
+                        if any(
+                            trial_chain[i] <= (trial_chain[i - 1] if i > 0 else -1)
+                            for i in range(len(trial_chain))
+                        ):
+                            continue
+                        if evaluate_chain(trial_chain) and len(variants) >= max_local_variants:
+                            return variants
+
+    if trial_n >= 3 and len(variants) < max_local_variants:
+        frontier: List[Tuple[List[int], float]] = [(list(bp_chain), 0.0)]
+        visited_chains = {tuple(bp_chain)}
+        beam_width = 8
+        max_depth = 3
+
+        for _depth in range(max_depth):
+            next_frontier: List[Tuple[List[int], float]] = []
+            for chain, _chain_score in frontier:
+                for line_idx in range(trial_n - 1):
+                    for delta in (-1, 1):
+                        neighbor = list(chain)
+                        neighbor[line_idx] += delta
+                        if any(bp < 0 or bp >= len(valid_breaks) for bp in neighbor):
+                            continue
+                        if any(
+                            neighbor[i] <= (neighbor[i - 1] if i > 0 else -1)
+                            for i in range(len(neighbor))
+                        ):
+                            continue
+                        key = tuple(neighbor)
+                        if key in visited_chains:
+                            continue
+                        visited_chains.add(key)
+                        eval_res = evaluate_chain(neighbor)
+                        if eval_res:
+                            next_frontier.append((neighbor, float(eval_res[1])))
+                            if len(variants) >= max_local_variants:
+                                return variants
+            if not next_frontier:
+                break
+            next_frontier.sort(key=lambda item: item[1])
+            frontier = next_frontier[:beam_width]
+    return variants
+
+
+def _collect_topk_shape_candidates_for_generator(
+    typesetter: Any,
+    atoms: List[Any],
+    n: int,
+    cum_advances: List[float],
+    space_breaks: Sequence[Tuple[int, bool]],
+    all_breaks: Sequence[Tuple[int, bool]],
+    trial_n: int,
+    profile: str,
+    target_ratios: Sequence[float],
+    target_aspect_ratio: float,
+    preprocessed_text: str,
+    bubble_h: float,
+    bubble_w: float,
+    preferred_line_count: Optional[int],
+    max_solutions: int = 6,
+    beam_per_state: int = 4,
+) -> List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
+    if trial_n <= 0 or n <= 0:
+        return []
+
+    is_single_word = len(preprocessed_text.split()) <= 1
+    is_short_sentence = len(preprocessed_text) < 45
+    out: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = []
+    signatures = set()
+
+    def run_for_breaks(break_candidates: Sequence[Tuple[int, bool]]) -> None:
+        valid_breaks = _build_valid_breaks_for_generator(n, break_candidates)
+        if not valid_breaks:
+            return
+
+        bp_ends = [bp[0] for bp in valid_breaks]
+        bp_hyph = [bp[1] for bp in valid_breaks]
+        num_bp = len(valid_breaks)
+        total_w = cum_advances[n]
+        if total_w <= 0:
+            return
+
+        def get_content_start(atom_idx: int) -> int:
+            s = atom_idx
+            while s < n and atoms[s].is_space:
+                s += 1
+            return s
+
+        def line_visual_width(content_start: int, end_excl: int, is_hyph: bool) -> float:
+            if content_start >= end_excl:
+                return 0.0
+            te = end_excl
+            if not is_hyph:
+                while te > content_start and te - 1 < n and atoms[te - 1].is_space:
+                    te -= 1
+            w = cum_advances[te] - cum_advances[content_start]
+            if is_hyph:
+                w += typesetter.hyphen_width_px
+            return w
+
+        sum_ratios = sum(target_ratios)
+        if sum_ratios <= 0:
+            return
+        expected_widths = [r * total_w / sum_ratios for r in target_ratios]
+
+        states: List[List[Tuple[float, List[int]]]] = [[] for _ in range(num_bp)]
+        content_start0 = get_content_start(0)
+        exp_w0 = expected_widths[0]
+        for j in range(num_bp):
+            w = line_visual_width(content_start0, bp_ends[j], bp_hyph[j])
+            if w <= 0 and content_start0 < bp_ends[j]:
+                continue
+            dev = ((w / exp_w0) - 1.0) ** 2 if exp_w0 > 0 else 0.0
+            cost = dev + (0.05 if bp_hyph[j] else 0.0)
+            states[j].append((cost, [j]))
+
+        for line_i in range(1, trial_n):
+            exp_w = expected_widths[line_i]
+            next_states: List[List[Tuple[float, List[int]]]] = [[] for _ in range(num_bp)]
+            for j in range(num_bp):
+                end_j = bp_ends[j]
+                hyph_j = bp_hyph[j]
+                candidates: List[Tuple[float, List[int]]] = []
+                for k in range(j):
+                    if not states[k]:
+                        continue
+                    end_k = bp_ends[k]
+                    cs = get_content_start(end_k)
+                    if cs >= end_j:
+                        continue
+                    w = line_visual_width(cs, end_j, hyph_j)
+                    dev = ((w / exp_w) - 1.0) ** 2 if exp_w > 0 else 0.0
+                    extra = dev + (0.05 if hyph_j else 0.0)
+                    for prev_cost, prev_chain in states[k]:
+                        candidates.append((prev_cost + extra, prev_chain + [j]))
+                if candidates:
+                    candidates.sort(key=lambda item: item[0])
+                    next_states[j] = candidates[:beam_per_state]
+            states = next_states
+
+        final_candidates: List[Tuple[float, List[int]]] = []
+        for j in range(num_bp):
+            if bp_ends[j] != n:
+                continue
+            final_candidates.extend(states[j])
+        final_candidates.sort(key=lambda item: item[0])
+
+        for _cost, chain in final_candidates[:max_solutions]:
+            ranges, hyphen_flags = _bp_chain_to_ranges_for_generator(atoms, n, valid_breaks, chain)
+            if not ranges or len(ranges) != trial_n:
+                continue
+            signature = tuple(
+                (end, bool(hyphen_flags[idx]) if idx < len(hyphen_flags) else False)
+                for idx, (_start, end) in enumerate(ranges)
+            )
+            if signature in signatures:
+                continue
+            eval_res = typesetter._evaluate_candidate_v2(
+                trial_n,
+                ranges,
+                hyphen_flags,
+                profile,
+                list(target_ratios),
+                atoms,
+                n,
+                cum_advances,
+                target_aspect_ratio,
+                is_single_word,
+                is_short_sentence,
+                preprocessed_text,
+                bubble_h,
+                bubble_w,
+                typesetter.leading_px,
+                preferred_line_count,
+            )
+            if eval_res:
+                signatures.add(signature)
+                out.append(eval_res)
+
+    run_for_breaks(space_breaks)
+    if all_breaks is not space_breaks:
+        run_for_breaks(all_breaks)
+    out.sort(key=lambda x: (x[0], x[1]))
+    return out
+
+
+def _collect_proportional_variants(
+    typesetter: Any,
+    atoms: List[Any],
+    preprocessed_text: str,
+    start_baseline_y: float,
+    justify: str,
+    max_char_width: float,
+    shape_class: str,
+    profile: str,
+    preferred_line_count: Optional[int],
+    max_variants: int,
+) -> List[List[Any]]:
+    n = len(atoms)
+    if n == 0:
+        return []
+
+    cum_advances: List[float] = [0.0]
+    for atom in atoms:
+        cum_advances.append(cum_advances[-1] + atom.advance_px)
+
+    space_breaks: List[Tuple[int, bool]] = []
+    for i, atom in enumerate(atoms):
+        if atom.is_space:
+            space_breaks.append((i + 1, False))
+
+    all_breaks: List[Tuple[int, bool]] = list(space_breaks)
+    if typesetter._dic:
+        hyphen_candidates = typesetter._get_break_candidates(atoms, preprocessed_text)
+        for bc in hyphen_candidates:
+            end_excl = bc + 1
+            if not atoms[bc].is_space:
+                all_breaks.append((end_excl, True))
+        all_breaks.sort(key=lambda x: x[0])
+    valid_breaks = _build_valid_breaks_for_generator(n, all_breaks)
+
+    baseline_y = start_baseline_y
+    _minx, _miny, _maxx, maxy = typesetter.polygon.bounds
+    line_positions: List[Tuple[float, float]] = []
+    while baseline_y < maxy - typesetter.leading_px * 0.3:
+        width = typesetter._available_width_at_baseline(baseline_y)
+        if width > 0:
+            line_positions.append((baseline_y, width))
+        baseline_y += typesetter.leading_px
+    if not line_positions:
+        return []
+
+    max_possible_lines = len(line_positions)
+    max_avail_w = max(width for _, width in line_positions)
+    max_avail_h = max_possible_lines * typesetter.leading_px
+    target_aspect_ratio = max_avail_w / max_avail_h if max_avail_h > 0 else 1.0
+
+    margin = max_char_width if max_char_width > 0 else 0.0
+    if max_avail_w > 0 and 2 * margin > max_avail_w * 0.1:
+        margin = max_avail_w * 0.05
+
+    minx, miny, maxx, maxy = typesetter.polygon.bounds
+    bubble_h = maxy - miny
+    shape_candidates = typesetter._get_shape_candidates(
+        atoms,
+        n,
+        cum_advances,
+        space_breaks,
+        all_breaks,
+        max_possible_lines,
+        margin,
+        target_aspect_ratio,
+        preprocessed_text=preprocessed_text,
+        profile=profile,
+        bubble_h=bubble_h,
+        bubble_w=maxx - minx,
+        preferred_line_count=preferred_line_count,
+    )
+
+    enable_topk = _should_use_generator_topk(shape_class, profile)
+    expanded_candidates: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = list(shape_candidates[:max_variants])
+    if enable_topk:
+        trial_ns: List[int] = []
+        for cand in expanded_candidates[:4]:
+            n_lines = int(cand[2])
+            if n_lines not in trial_ns:
+                trial_ns.append(n_lines)
+        if preferred_line_count is not None and preferred_line_count not in trial_ns:
+            trial_ns.append(int(preferred_line_count))
+
+        topk_candidates: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = []
+        for trial_n in trial_ns[:4]:
+            target_ratios = typesetter._get_shape_ratios(trial_n, profile)
+            topk_candidates.extend(
+                _collect_topk_shape_candidates_for_generator(
+                    typesetter=typesetter,
+                    atoms=atoms,
+                    n=n,
+                    cum_advances=cum_advances,
+                    space_breaks=space_breaks,
+                    all_breaks=all_breaks,
+                    trial_n=trial_n,
+                    profile=profile,
+                    target_ratios=target_ratios,
+                    target_aspect_ratio=target_aspect_ratio,
+                    preprocessed_text=preprocessed_text,
+                    bubble_h=bubble_h,
+                    bubble_w=maxx - minx,
+                    preferred_line_count=preferred_line_count,
+                    max_solutions=4,
+                    beam_per_state=3,
+                )
+            )
+        topk_candidates.sort(key=lambda x: (x[0], x[1]))
+        expanded_candidates.extend(topk_candidates[: max_variants])
+
+        local_candidates: List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]] = []
+        for shape_candidate in shape_candidates[: min(len(shape_candidates), max_variants)]:
+            trial_n = shape_candidate[2]
+            target_ratios = typesetter._get_shape_ratios(trial_n, profile)
+            local_candidates.extend(
+                _generate_local_shape_variants_for_generator(
+                    typesetter=typesetter,
+                    atoms=atoms,
+                    n=n,
+                    cum_advances=cum_advances,
+                    valid_breaks=valid_breaks,
+                    base_candidate=shape_candidate,
+                    profile=profile,
+                    target_ratios=target_ratios,
+                    target_aspect_ratio=target_aspect_ratio,
+                    preprocessed_text=preprocessed_text,
+                    bubble_h=bubble_h,
+                    bubble_w=maxx - minx,
+                    preferred_line_count=preferred_line_count,
+                    max_local_variants=12,
+                )
+            )
+            if len(local_candidates) >= max_variants * 2:
+                break
+        local_candidates.sort(key=lambda x: (x[0], x[1]))
+        expanded_candidates.extend(local_candidates)
+
+    variants: List[List[Any]] = []
+    seen_texts: set = set()
+    for shape_candidate in expanded_candidates:
+        placed = _fit_shape_candidate(
+            typesetter=typesetter,
+            atoms=atoms,
+            cum_advances=cum_advances,
+            line_positions=line_positions,
+            n=n,
+            justify=justify,
+            margin=margin,
+            preprocessed_text=preprocessed_text,
+            profile=profile,
+            preferred_line_count=preferred_line_count,
+            shape_candidate=shape_candidate,
+        )
+        if not placed:
+            continue
+        formatted = _reconstruct_text(placed, preprocessed_text).strip()
+        if formatted in seen_texts:
+            continue
+        seen_texts.add(formatted)
+        variants.append(placed)
+        if len(variants) >= max_variants * 2:
+            break
+    return variants
+
+
+def _collect_candidates_for_size(
+    text: str,
+    poly: Any,
+    style: Any,
+    font_path: str,
+    font_size: float,
+    dpi: float,
+    shape_class: str,
+    max_variants_per_pass: int = 10,
+) -> List[Dict[str, Any]]:
+    from core.typesetting.shaper import AdvancedTextShaper
+    from core.typesetting.layout import ShapeTypesetter
+
+    typeset_style = _text_style_to_typeset(style, font_path, font_size)
+    shaper = AdvancedTextShaper(font_path, typeset_style, dpi=dpi)
+    atoms, preprocessed, ascender_px, _descender_px = shaper.shape_to_atoms(text, calc_tight_bounds=True)
+    if not atoms:
+        return []
+
+    em_px = font_size * (dpi / 72.0)
+    leading_px = typeset_style.effective_leading_px(em_px)
+    min_width = em_px * 3.0
+    start_y = _get_usable_start_y(poly, leading_px, min_width)
+    start_baseline_y = start_y + (ascender_px if ascender_px > 0 else leading_px * 0.8)
+    h_atoms, _, _, _ = shaper.shape_to_atoms("-", calc_tight_bounds=False)
+    hyphen_width_px = sum(a.advance_px for a in h_atoms) if h_atoms else 0.0
+
+    typesetter = ShapeTypesetter(poly, typeset_style, dpi=dpi, hyphen_width_px=hyphen_width_px)
+    layout_profile = _layout_profile_for_shape(shape_class)
+    preferred_line_count = _preferred_line_count_for_layout(poly, text, shape_class)
+
+    variants: List[Tuple[str, List[Any], Optional[int]]] = []
+
+    if layout_profile is not None:
+        max_char_width = 0.0
+        for atom in atoms:
+            if not atom.is_space:
+                max_char_width = max(max_char_width, atom.advance_px)
+
+        default_variants = _collect_proportional_variants(
+            typesetter=typesetter,
+            atoms=atoms,
+            preprocessed_text=preprocessed,
+            start_baseline_y=start_baseline_y,
+            justify=typeset_style.justification,
+            max_char_width=max_char_width,
+            shape_class=shape_class,
+            profile=layout_profile or "oval",
+            preferred_line_count=preferred_line_count,
+            max_variants=max_variants_per_pass,
+        )
+        for placed in default_variants:
+            variants.append(("proportional_default", placed, preferred_line_count))
+
+        if preferred_line_count is not None:
+            neutral_variants = _collect_proportional_variants(
+                typesetter=typesetter,
+                atoms=atoms,
+                preprocessed_text=preprocessed,
+                start_baseline_y=start_baseline_y,
+                justify=typeset_style.justification,
+                max_char_width=max_char_width,
+                shape_class=shape_class,
+                profile=layout_profile or "oval",
+                preferred_line_count=None,
+                max_variants=max_variants_per_pass,
+            )
+            for placed in neutral_variants:
+                variants.append(("proportional_neutral", placed, None))
+
+        generic_lines = typesetter.layout(
+            atoms,
+            preprocessed,
+            start_baseline_y=start_baseline_y,
+            justify=typeset_style.justification,
+        )
+        if generic_lines:
+            variants.append(("generic", generic_lines, preferred_line_count))
+    else:
+        generic_lines = typesetter.layout(
+            atoms,
+            preprocessed,
+            start_baseline_y=start_baseline_y,
+            justify=typeset_style.justification,
+        )
+        if generic_lines:
+            variants.append(("generic", generic_lines, preferred_line_count))
+
+    dedup: Dict[str, Dict[str, Any]] = {}
+    for mode_name, placed_lines, pref in variants:
+        if not placed_lines:
+            continue
+        formatted_text = _reconstruct_text(placed_lines, preprocessed)
+        rank = _candidate_rank(
+            shape_class=shape_class,
+            preferred_line_count=pref,
+            font_size=font_size,
+            lines_count=len(placed_lines),
+            placed_lines=placed_lines,
+            formatted_text=formatted_text,
+            poly=poly,
+        )
+        candidate = {
+            "mode": mode_name,
+            "rank": rank,
+            "font_size": float(font_size),
+            "lines_count": int(len(placed_lines)),
+            "placed_lines": placed_lines,
+            "formatted_text": formatted_text,
+            "features": _candidate_feature_dict(
+                shape_class=shape_class,
+                preferred_line_count=pref,
+                font_size=font_size,
+                lines_count=len(placed_lines),
+                placed_lines=placed_lines,
+                formatted_text=formatted_text,
+                poly=poly,
+                rank=rank,
+            ),
+        }
+        key = formatted_text.strip()
+        previous = dedup.get(key)
+        if previous is None or _candidate_sort_key(candidate) < _candidate_sort_key(previous):
+            dedup[key] = candidate
+
+    return list(dedup.values())
+
+
+def _collect_layout_candidates(
+    text: str,
+    poly: Any,
+    style: Any,
+    font_path: str,
+    dpi: float,
+    shape_class: str,
+    preferred_line_count: Optional[int],
+    estimated_size: float,
+    min_font_size: float,
+    max_font_size: float,
+) -> List[Dict[str, Any]]:
+    del preferred_line_count
+    dedup: Dict[str, Dict[str, Any]] = {}
+    for size in _build_sample_sizes(estimated_size, min_font_size, max_font_size):
+        size_candidates: List[Dict[str, Any]] = []
+        try:
+            size_candidates = _collect_candidates_for_size(
+                text=text,
+                poly=poly,
+                style=style,
+                font_path=font_path,
+                font_size=size,
+                dpi=dpi,
+                shape_class=shape_class,
+            )
+        except Exception:
+            size_candidates = []
+
+        if not size_candidates:
+            success, lines_count, placed_lines, preprocessed = _try_layout_at_size(
+                text, poly, style, font_path, size, dpi, shape_class
+            )
+            if success and placed_lines:
+                formatted_text = _reconstruct_text(placed_lines, preprocessed)
+                rank = _candidate_rank(
+                    shape_class=shape_class,
+                    preferred_line_count=_preferred_line_count_for_layout(poly, text, shape_class),
+                    font_size=size,
+                    lines_count=lines_count,
+                    placed_lines=placed_lines,
+                    formatted_text=formatted_text,
+                    poly=poly,
+                )
+                size_candidates = [
+                    {
+                        "mode": "legacy_fallback",
+                        "rank": rank,
+                        "font_size": float(size),
+                        "lines_count": int(lines_count),
+                        "placed_lines": placed_lines,
+                        "formatted_text": formatted_text,
+                        "features": _candidate_feature_dict(
+                            shape_class=shape_class,
+                            preferred_line_count=_preferred_line_count_for_layout(poly, text, shape_class),
+                            font_size=size,
+                            lines_count=lines_count,
+                            placed_lines=placed_lines,
+                            formatted_text=formatted_text,
+                            poly=poly,
+                            rank=rank,
+                        ),
+                    }
+                ]
+
+        for candidate in size_candidates:
+            key = candidate["formatted_text"].strip()
+            previous = dedup.get(key)
+            if previous is None or _candidate_sort_key(candidate) < _candidate_sort_key(previous):
+                dedup[key] = candidate
+    return list(dedup.values())
+
+
+def _select_candidate_with_ml_v2(
+    model_bundle: Dict[str, Any],
+    class_name: str,
+    candidates: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    cls = _normalize_formula_class(class_name) or (class_name or "").strip().lower()
+
+    def objective(candidate: Dict[str, Any]) -> Optional[Tuple[float, float, float, float, float, float]]:
+        pred_loss = score_candidate(model_bundle, cls, candidate["features"])
+        if pred_loss is None:
+            return None
+        guard, _blocked = _compute_guardrail_penalty(class_name, candidate["features"])
+        rank = candidate["rank"]
+        return (
+            float(pred_loss + guard * 0.20),
+            float(guard),
+            float(rank[0]),
+            float(rank[1]),
+            float(rank[2]),
+            -float(candidate["font_size"]),
+        )
+
+    rescored: List[Tuple[Dict[str, Any], float, bool]] = []
+    for candidate in candidates:
+        base_features = dict(candidate.get("features", {}))
+        guard_features = _build_guardrail_features(
+            class_name,
+            candidate.get("formatted_text", ""),
+            base_features,
+            str(candidate.get("mode", "unknown")),
+        )
+        merged_features = dict(base_features)
+        merged_features.update(guard_features)
+        candidate["features"] = merged_features
+        guard, blocked = _compute_guardrail_penalty(class_name, merged_features)
+        rescored.append((candidate, guard, blocked))
+
+    scored_survivors: List[Tuple[Dict[str, Any], Tuple[float, float, float, float, float, float]]] = []
+    scored_all: List[Tuple[Dict[str, Any], Tuple[float, float, float, float, float, float]]] = []
+    for candidate, _guard, blocked in rescored:
+        key = objective(candidate)
+        if key is None:
+            continue
+        scored_all.append((candidate, key))
+        if not blocked:
+            scored_survivors.append((candidate, key))
+
+    pool = scored_survivors if scored_survivors else scored_all
+    if not pool:
+        return None
+
+    best_candidate, best_obj = min(pool, key=lambda item: item[1])
+
+    if cls in ("speech", "thought"):
+        selected = best_candidate
+        selected_obj = best_obj
+        selected_lines = int(round(float(selected["features"].get("lines_count", 0.0))))
+        selected_hyphens = float(selected["features"].get("hyphen_count", 0.0))
+        selected_mode = str(selected.get("mode", ""))
+        chars_nonspace = float(selected["features"].get("chars_nonspace", 0.0))
+        words_count = float(selected["features"].get("words_count", 0.0))
+        preferred = float(selected["features"].get("preferred_line_count", 0.0))
+        selected_roughness = _shape_roughness_score(selected["features"])
+
+        def better_alt(predicate, objective_margin: float) -> Optional[Dict[str, Any]]:
+            choice: Optional[Dict[str, Any]] = None
+            choice_key: Optional[Tuple[float, float, float, float, float, float]] = None
+            for cand, key in pool:
+                if cand is selected or not predicate(cand):
+                    continue
+                if float(key[0]) > float(selected_obj[0]) + objective_margin:
+                    continue
+                if choice_key is None or key < choice_key:
+                    choice = cand
+                    choice_key = key
+            return choice
+
+        if chars_nonspace <= 18 and words_count <= 3 and selected_lines >= 2:
+            alt = better_alt(
+                lambda cand: int(round(float(cand["features"].get("lines_count", 0.0)))) < selected_lines
+                and float(cand["features"].get("hyphen_count", 0.0)) <= selected_hyphens
+                and float(cand["features"].get("chars_nonspace", 0.0)) <= 20,
+                objective_margin=6.0,
+            )
+            if alt is not None:
+                return alt
+
+        if selected_mode == "proportional_default" and selected_lines >= 3:
+            alt = better_alt(
+                lambda cand: str(cand.get("mode", "")).startswith("proportional_neutral")
+                and int(round(float(cand["features"].get("lines_count", 0.0)))) <= selected_lines
+                and (
+                    float(cand["features"].get("hyphen_count", 0.0)) <= selected_hyphens
+                    or _shape_roughness_score(cand["features"]) + 0.9 < selected_roughness
+                )
+                and (
+                    int(round(float(cand["features"].get("lines_count", 0.0)))) < selected_lines
+                    or float(cand["features"].get("hyphen_count", 0.0)) < selected_hyphens
+                    or _shape_roughness_score(cand["features"]) + 0.9 < selected_roughness
+                ),
+                objective_margin=5.0,
+            )
+            if alt is not None:
+                return alt
+
+        if selected_hyphens >= 1.0:
+            alt = better_alt(
+                lambda cand: int(round(float(cand["features"].get("lines_count", 0.0)))) == selected_lines
+                and float(cand["features"].get("hyphen_count", 0.0)) < selected_hyphens
+                and _shape_roughness_score(cand["features"]) <= selected_roughness + 0.45,
+                objective_margin=4.5,
+            )
+            if alt is not None:
+                return alt
+
+        if selected_lines >= 3:
+            alt = better_alt(
+                lambda cand: int(round(float(cand["features"].get("lines_count", 0.0)))) in (selected_lines, selected_lines + 1)
+                and float(cand["features"].get("hyphen_count", 0.0)) >= selected_hyphens
+                and _shape_roughness_score(cand["features"]) + 1.1 < selected_roughness,
+                objective_margin=4.5,
+            )
+            if alt is not None:
+                return alt
+
+        if preferred >= 3 and selected_lines < preferred:
+            alt = better_alt(
+                lambda cand: str(cand.get("mode", "")).startswith("generic")
+                and int(round(float(cand["features"].get("lines_count", 0.0)))) in (selected_lines + 1, selected_lines + 2)
+                and float(cand["features"].get("hyphen_count", 0.0)) <= selected_hyphens + 1.0,
+                objective_margin=4.0,
+            )
+            if alt is not None:
+                return alt
+
+    return best_candidate
+
+
+def _select_candidate_with_ml(
+    shape_class: str,
+    candidates: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    model_bundle = load_ranker_model()
+    if not model_bundle or not candidates:
+        return None
+
+    cls = _normalize_formula_class(shape_class) or (shape_class or "").strip().lower()
+    if int(model_bundle.get("version", 1)) >= 2:
+        return _select_candidate_with_ml_v2(model_bundle, cls, candidates)
+
+    best_candidate: Optional[Dict[str, Any]] = None
+    best_key: Optional[Tuple[float, float, float, float, float]] = None
+    for candidate in candidates:
+        features = dict(candidate.get("features", {}))
+        ml_score = score_candidate(model_bundle, cls, features)
+        if ml_score is None:
+            return None
+        candidate["ml_score"] = float(ml_score)
+        rank = candidate["rank"]
+        key = (float(ml_score), float(rank[0]), float(rank[1]), float(rank[2]), -float(candidate["font_size"]))
+        if best_key is None or key < best_key:
+            best_candidate = candidate
+            best_key = key
+    return best_candidate
+
+
+def _maximize_background_size(
+    text: str,
+    poly: Any,
+    style: Any,
+    font_path: str,
+    dpi: float,
+    min_font_size: float,
+    max_font_size: float,
+    shape_class: str,
+    base_size: float,
+    target_lines: int,
+    base_placed_lines: Any,
+    base_formatted_text: str,
+) -> Tuple[float, int, Any, str]:
+    cls = _normalize_formula_class(shape_class)
+    if cls != "background" or target_lines <= 0:
+        return base_size, target_lines, base_placed_lines, base_formatted_text
+
+    best_size = float(base_size)
+    best_lines = target_lines
+    best_placed = base_placed_lines
+    best_text = base_formatted_text
+    best_metrics = _background_coverage_metrics(poly, base_placed_lines)
+
+    low = float(base_size)
+    high = float(max(max_font_size, base_size))
+    if high <= low + 0.05:
+        return best_size, best_lines, best_placed, best_text
+
+    for _ in range(14):
+        mid = (low + high) * 0.5
+        if mid <= best_size + 0.02:
+            break
+
+        success, lines_count, placed_lines, preprocessed = _try_layout_at_size(
+            text, poly, style, font_path, mid, dpi, shape_class
+        )
+        if not success or not placed_lines or lines_count != target_lines:
+            high = mid
+            continue
+
+        formatted_text = _reconstruct_text(placed_lines, preprocessed)
+        metrics = _background_coverage_metrics(poly, placed_lines)
+        better_fill = (
+            metrics[1] > best_metrics[1] + 0.002
+            or metrics[2] > best_metrics[2] + 0.002
+            or metrics[0] > best_metrics[0] + 0.002
+        )
+        if better_fill or mid >= best_size:
+            best_size = mid
+            best_lines = lines_count
+            best_placed = placed_lines
+            best_text = formatted_text
+            best_metrics = metrics
+            low = mid
+        else:
+            high = mid
+
+    return best_size, best_lines, best_placed, best_text
+
+
+def _normalize_short_word_breaks(formatted_text: str, shape_class: str) -> str:
+    cls = _normalize_formula_class(shape_class)
+    if cls not in ("thought", "screams"):
+        return formatted_text
+
+    lines = [line.strip() for line in (formatted_text or "").replace("\r", "\n").split("\n") if line.strip()]
+    if len(lines) != 2:
+        return formatted_text
+
+    changed = False
+    for idx in range(1, len(lines)):
+        prev = lines[idx - 1].rstrip()
+        curr_words = lines[idx].split()
+        if len(curr_words) < 2 or prev.endswith("-"):
+            continue
+
+        leading_norm = re.sub(r"^[^\wа-яёА-ЯЁ-]+|[^\wа-яёА-ЯЁ-]+$", "", curr_words[0]).lower()
+        if leading_norm not in _SOFT_SHORT_WORDS:
+            continue
+
+        lines[idx - 1] = f"{prev} {curr_words[0]}".strip()
+        lines[idx] = " ".join(curr_words[1:]).strip()
+        changed = True
+
+    if not changed or any(not line for line in lines):
+        return formatted_text
+    return "\r".join(lines)
 
 
 
@@ -510,6 +2332,17 @@ def _try_layout_at_size(
                 profile=layout_profile or "oval",
                 preferred_line_count=preferred_line_count,
             )
+            if not placed_lines and _normalize_formula_class(shape_class) in ("thought", "speech", "square"):
+                # Keep shape-first behavior for ovals, but don't fail hard when
+                # strict proportional scoring rejects every candidate. Falling
+                # back to the generic DP layout rescues valid bubbles that
+                # otherwise return zero lines at all.
+                placed_lines = typesetter.layout(
+                    atoms,
+                    preprocessed,
+                    start_baseline_y=start_baseline_y,
+                    justify=typeset_style.justification,
+                )
         else:
             placed_lines = typesetter.layout(
                 atoms,
@@ -698,10 +2531,14 @@ def _reconstruct_text(placed_lines, preprocessed_text: str) -> str:
         # Add hyphen if line ended with one
         if getattr(line, "ends_with_hyphen", False):
             segment += "-"
-        
+
+        segment = segment.strip()
+        if not segment:
+            continue
+
         final_parts.append(segment)
-        
-    return "\r".join(final_parts)
+
+    return _sanitize_formatted_text("\r".join(final_parts))
 
 
 def _estimate_font_size(poly: Any, text: str, dpi: float, shape_class: str = "speech") -> float:
@@ -750,6 +2587,60 @@ def _estimate_font_size(poly: Any, text: str, dpi: float, shape_class: str = "sp
         return 24.0  # Fallback
 
 
+def _estimate_font_size_from_area_only(poly: Any, text: str, dpi: float, shape_class: str = "speech") -> float:
+    """Area-only ceiling used for mask-safe polygons on multiline layouts."""
+    if not text or not poly:
+        return 12.0
+
+    try:
+        features = _formula_features(poly, text)
+        char_count = int(features["chars_nonspace"])
+        area_px = float(poly.area)
+        if area_px <= 0 or char_count <= 0:
+            return 12.0
+
+        if shape_class in ("box", "frame", "rectangle", "square"):
+            target_density = DENSITY_RECT
+        elif shape_class in ("oval", "circle", "speech", "thought", "radio", "screams"):
+            target_density = DENSITY_OVAL
+        else:
+            target_density = DENSITY_DEFAULT
+
+        font_size_px = math.sqrt((target_density * area_px) / (0.5 * char_count))
+        font_size_pt = font_size_px * (72.0 / dpi)
+        font_size_pt *= _estimate_size_scale_for_text(shape_class, char_count)
+        return max(6.0, min(160.0, font_size_pt))
+    except Exception:
+        return 24.0
+
+
+def _polygon_from_bubble_mask(data: Any) -> Optional[Any]:
+    points = getattr(data, "text_safe_polygon", None)
+    if not points or len(points) < 3:
+        return None
+
+    offset_x = float(getattr(data, "x", 0.0))
+    offset_y = float(getattr(data, "y", 0.0))
+    local_points = []
+    for point in points:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        local_points.append((float(point[0]) - offset_x, float(point[1]) - offset_y))
+
+    if len(local_points) < 3:
+        return None
+
+    try:
+        from shapely.geometry import Polygon
+
+        poly = Polygon(local_points)
+        if poly.is_valid and not poly.is_empty and poly.area > 0:
+            return poly
+    except Exception:
+        return None
+    return None
+
+
 
 def _fit_text_to_bubble(
     text: str,
@@ -760,68 +2651,122 @@ def _fit_text_to_bubble(
     min_font_size: float = 6.0,
     max_font_size: float = 120.0,
     shape_class: str = "speech",
+    use_mask_area_ceiling: bool = False,
+    estimation_poly: Any = None,
 ) -> Tuple[float, int, bool, Any, str]:
     """
-    Подбирает размер шрифта бинарным поиском.
+    Подбирает размер шрифта с приоритетом формы над размером.
     """
-    # 1. Estimate optimal size based on density
-    estimated_size = _estimate_font_size(poly, text, dpi, shape_class)
-    print(f"[FORM] Estimated Size: {estimated_size:.2f}pt (class={shape_class}) for text len {len(text)}", flush=True)
+    source_text = _flatten_text_for_forming(text)
+    estimate_source_poly = estimation_poly if estimation_poly is not None else poly
+    estimated_size = _estimate_font_size(estimate_source_poly, source_text, dpi, shape_class)
+    print(f"[FORM] Estimated Size: {estimated_size:.2f}pt (class={shape_class}) for text len {len(source_text)}", flush=True)
 
-    # 2. Try the estimated size first
-    current_size = estimated_size
-    
-    # Cap by max_font_size
-    if current_size > max_font_size:
-        current_size = max_font_size
-    if current_size < min_font_size:
-        current_size = min_font_size
-    
-    # Пробуем текущий размер
-    success, lines_count, placed_lines, preprocessed = _try_layout_at_size(
-        text, poly, style, font_path, current_size, dpi, shape_class
-    )
-    
-    if success:
-        # If it fits great! 
-        # But if density is too low (text very small), maybe we should try larger?
-        # Since estimated_size targets 0.30 density, it should be good.
-        formatted_text = _reconstruct_text(placed_lines, preprocessed)
-        return current_size, lines_count, True, placed_lines, formatted_text
-    
-    # 3. If estimated didn't fit, Binary Search DOWNWARDS
-    # We know estimated_size is too big.
-    low = min_font_size
-    high = current_size # estimated_size which failed
-    best_size = 0.0
-    best_lines = 0
-    best_placed = None
-    best_preprocessed = text
-    
-    for _ in range(10):  # Максимум 10 итераций
-        mid = (low + high) / 2
-        success, lines_count, placed_lines, preprocessed = _try_layout_at_size(
-            text, poly, style, font_path, mid, dpi, shape_class
+    preferred_line_count = _preferred_line_count_for_layout(estimate_source_poly, source_text, shape_class)
+    if use_mask_area_ceiling and preferred_line_count is not None and preferred_line_count >= 3:
+        mask_area_size = _estimate_font_size_from_area_only(poly, source_text, dpi, shape_class)
+        max_font_size = min(max_font_size, max(min_font_size, mask_area_size))
+        estimated_size = min(estimated_size, max_font_size)
+        print(
+            f"[FORM] Mask area ceiling: {max_font_size:.2f}pt (preferred_lines={preferred_line_count})",
+            flush=True,
         )
-        
-        if success:
-            best_size = mid
-            best_lines = lines_count
-            best_placed = placed_lines
-            best_preprocessed = preprocessed
-            low = mid  # Пробуем увеличить
-        else:
-            high = mid  # Уменьшаем
-        
-        if high - low < 0.5:  # Достаточная точность
-            break
-            
-    # Возвращаем лучший найденный результат
-    if best_placed is None:
-        return 0.0, 0, False, None, text
 
-    formatted_text = _reconstruct_text(best_placed, best_preprocessed)
-    return best_size, best_lines, True, best_placed, formatted_text
+    candidates = _collect_layout_candidates(
+        text=source_text,
+        poly=poly,
+        style=style,
+        font_path=font_path,
+        dpi=dpi,
+        shape_class=shape_class,
+        preferred_line_count=preferred_line_count,
+        estimated_size=estimated_size,
+        min_font_size=min_font_size,
+        max_font_size=max_font_size,
+    )
+
+    heuristic_best_candidate = None
+    if candidates:
+        heuristic_best_candidate = min(
+            candidates,
+            key=lambda item: (
+                float(item["rank"][0]),
+                float(item["rank"][1]),
+                float(item["rank"][2]),
+                -float(item["font_size"]),
+            ),
+        )
+
+    best_candidate = _select_candidate_with_ml(shape_class, candidates)
+    if best_candidate is None:
+        best_candidate = heuristic_best_candidate
+    elif heuristic_best_candidate is not None:
+        ml_size = float(best_candidate["font_size"])
+        heur_size = float(heuristic_best_candidate["font_size"])
+        ml_rank = best_candidate["rank"]
+        heur_rank = heuristic_best_candidate["rank"]
+        if (
+            ml_size <= 6.05
+            and heur_size >= 8.0
+            and float(heur_rank[0]) <= float(ml_rank[0]) + 1.0
+        ):
+            best_candidate = heuristic_best_candidate
+
+    fallback_candidate = None
+    if candidates:
+        fallback_candidate = max(candidates, key=lambda item: float(item["font_size"]))
+
+    if best_candidate:
+        best_size = float(best_candidate["font_size"])
+        best_lines = int(best_candidate["lines_count"])
+        best_placed = best_candidate["placed_lines"]
+        formatted_text = best_candidate["formatted_text"]
+        if best_size <= 6.05 and candidates:
+            rescue_candidates = [
+                item for item in candidates
+                if float(item["font_size"]) >= 8.0
+                and float(item["rank"][0]) <= float(best_candidate["rank"][0]) + 1.0
+            ]
+            if rescue_candidates:
+                best_candidate = min(
+                    rescue_candidates,
+                    key=lambda item: (
+                        float(item["rank"][0]),
+                        float(item["rank"][1]),
+                        float(item["rank"][2]),
+                        -float(item["font_size"]),
+                    ),
+                )
+                best_size = float(best_candidate["font_size"])
+                best_lines = int(best_candidate["lines_count"])
+                best_placed = best_candidate["placed_lines"]
+                formatted_text = best_candidate["formatted_text"]
+        if _normalize_formula_class(shape_class) == "background":
+            best_size, best_lines, best_placed, formatted_text = _maximize_background_size(
+                text=source_text,
+                poly=poly,
+                style=style,
+                font_path=font_path,
+                dpi=dpi,
+                min_font_size=min_font_size,
+                max_font_size=max_font_size,
+                shape_class=shape_class,
+                base_size=best_size,
+                target_lines=best_lines,
+                base_placed_lines=best_placed,
+                base_formatted_text=formatted_text,
+            )
+        formatted_text = _sanitize_formatted_text(_normalize_short_word_breaks(formatted_text, shape_class))
+        return best_size, best_lines, True, best_placed, formatted_text
+
+    if fallback_candidate:
+        best_size = float(fallback_candidate["font_size"])
+        best_lines = int(fallback_candidate["lines_count"])
+        best_placed = fallback_candidate["placed_lines"]
+        formatted_text = _sanitize_formatted_text(fallback_candidate["formatted_text"])
+        return best_size, best_lines, True, best_placed, formatted_text
+
+    return 0.0, 0, False, None, source_text
 
 
 def run_form_for_bubbles(
@@ -871,7 +2816,8 @@ def run_form_for_bubbles(
         bid = getattr(data, "id", None)
         class_name = getattr(data, "class_name", "") or "speech"
         raw_text = getattr(data, "text_content", "")
-        text = str(raw_text if raw_text is not None else "").strip()
+        raw_text_str = str(raw_text if raw_text is not None else "")
+        text = _flatten_text_for_forming(raw_text_str)
         x = int(getattr(data, "x", 0))
         y = int(getattr(data, "y", 0))
         w = max(1, int(getattr(data, "w", 100)))
@@ -886,6 +2832,13 @@ def run_form_for_bubbles(
         }, "I")
 
         # 1) Форма по классу
+        if raw_text_str.strip() != text:
+            log("BUBBLE", "TEXT_NORMALIZED", {
+                "id": bid,
+                "raw_len": len(raw_text_str),
+                "normalized_len": len(text),
+            }, "D")
+
         shape_primary, shape_fallback = get_shape_for_class(class_name)
         
         # 1.5) Override with geometric detection if available
@@ -904,8 +2857,16 @@ def run_form_for_bubbles(
         }, "I")
 
         # 2) Полигон в локальных координатах бабла (0,0,w,h)
-        points = build_polygon(0.0, 0.0, float(w), float(h), shape_used)
-        poly = polygon_to_shapely(points)
+        poly = _polygon_from_bubble_mask(data)
+        if poly is not None:
+            points = list(poly.exterior.coords)[:-1]
+            log("POLYGON", "MASK_OVERRIDE", {"id": bid, "vertices": len(points)}, "I")
+            estimate_points = build_polygon(0.0, 0.0, float(w), float(h), shape_used)
+            estimation_poly = polygon_to_shapely(estimate_points)
+        else:
+            points = build_polygon(0.0, 0.0, float(w), float(h), shape_used)
+            poly = polygon_to_shapely(points)
+            estimation_poly = poly
         if poly is None:
             log("BUBBLE", "SKIP", {"id": bid, "reason": "shapely_not_available"}, "W")
             continue
@@ -948,6 +2909,7 @@ def run_form_for_bubbles(
         max_size = _max_font_size_for_bubble(class_name, w, h, preset_size)
         
         try:
+            use_mask_area_ceiling = poly is not None and getattr(data, "text_safe_polygon", None) is not None
             computed_size, lines_count, success, placed_lines, formatted_text = _fit_text_to_bubble(
                 text=text,
                 poly=poly,
@@ -957,6 +2919,8 @@ def run_form_for_bubbles(
                 min_font_size=6.0,
                 max_font_size=max_size,
                 shape_class=class_name,
+                use_mask_area_ceiling=use_mask_area_ceiling,
+                estimation_poly=estimation_poly,
             )
         except Exception as e:
             log("BUBBLE", "SKIP", {"id": bid, "reason": "fit_failed", "error": str(e)}, "E")
@@ -1059,10 +3023,20 @@ def calculate_auto_centering(
         if not data:
             continue
 
+        centering_strategy = centering_strategy_for_class(
+            getattr(data, "class_name", "speech"),
+            getattr(data, "text_content", ""),
+        )
+        if centering_strategy == "none":
+            data.auto_centered_coords = None
+            continue
+
         font_size = getattr(data, 'computed_font_size', None)
         text = getattr(data, 'text_content', None)
         if not font_size or not text:
             continue
+
+        poly = _polygon_from_bubble_mask(data)
 
         # --- Try to reuse cached placed_lines from run_form_for_bubbles ---
         placed_lines = getattr(data, '_placed_lines', None)
@@ -1085,8 +3059,9 @@ def calculate_auto_centering(
 
             w = max(1, getattr(data, 'w', 100))
             h = max(1, getattr(data, 'h', 100))
-            points = build_polygon(0.0, 0.0, float(w), float(h), shape_primary)
-            poly = polygon_to_shapely(points)
+            if poly is None:
+                points = build_polygon(0.0, 0.0, float(w), float(h), shape_primary)
+                poly = polygon_to_shapely(points)
             if not poly:
                 continue
 
@@ -1210,24 +3185,37 @@ def calculate_auto_centering(
             final_h = 10
             
         # --- EXPLICIT VERTICAL CENTERING ---
-        # Ignore layout position (which might be top-aligned) and force geometric centering.
-        # We want the text block (height=visual_height) to be in the middle of bubble (height=data.h).
-        # vertical_padding = (BubbleH - TextH) / 2
-        # TextTop (relative to bubble) = vertical_padding.
-        # InkTop = BoxY - offset.
-        # BoxY = InkTop + offset = vertical_padding + offset.
-        
-        vertical_padding = (data.h - visual_height) / 2.0
+        # Scream masks are optically asymmetric, so center those against mask
+        # mass. Background-like classes were skipped before this point.
+        if centering_strategy == "mask_center":
+            optical_center_local = _optical_center_y_from_polygon(poly, data.h / 2.0)
+            vertical_padding = optical_center_local - (visual_height / 2.0)
+        else:
+            vertical_padding = (data.h - visual_height) / 2.0
+        vertical_padding = max(0.0, min(vertical_padding, max(0.0, data.h - visual_height)))
         final_y_local = vertical_padding + offset
 
         # Convert to global Y coordinate
         final_y = data.y + final_y_local
 
         # Store ONLY y and h — horizontal bounds stay at original bubble rect
-        data.auto_centered_coords = {
-            'y': int(round(final_y)),
-            'h': int(round(final_h)),
-        }
+        if centering_strategy == "mask_center":
+            data.auto_centered_coords = {
+                'mode': 'mask_center',
+                'y': int(round(final_y)),
+                'h': int(round(data.h)),
+            }
+        elif centering_strategy == "detection_center":
+            data.auto_centered_coords = {
+                'mode': 'detection_center',
+                'y': int(round(final_y)),
+                'h': int(round(data.h)),
+            }
+        else:
+            data.auto_centered_coords = {
+                'y': int(round(final_y)),
+                'h': int(round(final_h)),
+            }
 
         print(f"[CENTER] Bubble {getattr(data, 'id', '?')}: "
               f"visual_top={visual_top:.1f} visual_bot={visual_bottom:.1f} "

@@ -18,14 +18,14 @@ from UI.components import ToolbarWidget, TopControlsWidget
 from UI.components.redakt_panel_widget import RedaktPanelWidget, TAB_STRIP_WIDTH, PANEL_CONTENT_WIDTH
 from UI.components.redakt_connector_overlay import RedaktConnectorOverlay
 from UI.components.document_tab_bar import DocumentTabBar
-from UI.workers import FormTextWorker, StyleDetectionWorker
+from UI.workers import FormTextWorker, StyleDetectionWorker, BubbleMaskWorker
 from UI.canvas import EditorCanvas
 from UI.canvas.enums import AppMode
 from UI.viewmodels import MainViewModel
 
 # Application Services (через DI)
 from core.di_container import get_container
-from application.services import DetectionService, OCRService, ExportService
+from application.services import DetectionService, OCRService, ExportService, BubbleMaskService
 from application.services.text_form_service import calculate_auto_centering
 
 # Legacy components (постепенная миграция)
@@ -94,6 +94,7 @@ class MainWindowRefactored(QMainWindow):
         self._setup_window()
         self._setup_ui()
         self._form_text_worker = None
+        self._bubble_mask_worker = None
         self._connect_signals()
         # Paste Redakt доступен только при загруженном редакте; vector — только если установлен sentence-transformers
         self._update_paste_redakt_vector_button()
@@ -145,6 +146,7 @@ class MainWindowRefactored(QMainWindow):
             detection_service = self.container.resolve(DetectionService)
             ocr_service = self.container.resolve(OCRService)
             export_service = self.container.resolve(ExportService)
+            self._bubble_mask_service = self.container.resolve(BubbleMaskService)
             repository = self.container.resolve(IBubbleRepository)
             
             # Создать ViewModel
@@ -320,6 +322,7 @@ class MainWindowRefactored(QMainWindow):
         self.top_controls.preset_changed.connect(self._on_preset_changed)
         self.toolbar.open_preset_editor_requested.connect(self._on_open_preset_editor)
         self.top_controls.detect_styles_requested.connect(self._on_detect_styles_requested)
+        self.top_controls.build_mask_requested.connect(self._on_build_mask_requested)
 
         # === PSD FOLDER MODE SIGNALS ===
         self.top_controls.load_psd_folder_requested.connect(self._on_load_psd_folder)
@@ -417,6 +420,7 @@ class MainWindowRefactored(QMainWindow):
         """Начало загрузки папки PSD."""
         self.top_controls.set_load_psd_folder_enabled(False)
         self.top_controls.set_scan_folder_enabled(False)
+        self.top_controls.set_build_mask_enabled(False)
         self._show_status("Loading PSD folder...", 0)
 
     def _on_psd_folder_load_finished(self, combined_png_path: str):
@@ -582,6 +586,90 @@ class MainWindowRefactored(QMainWindow):
         self.top_controls.set_styles_enabled(True)
         self._show_status(f"Style Detection failed: {msg}", 5000)
         show_notification(self, "Error", f"Style Detection failed: {msg}", LEVEL_WARNING)
+
+    def _on_build_mask_requested(self):
+        """Build masks for selected bubbles or all bubbles on the page."""
+        all_items = [item for item in (self.canvas.current_bubbles or []) if not sip.isdeleted(item)]
+        if not all_items:
+            show_notification(self, "Info", "No bubbles to build masks for", LEVEL_INFO)
+            return
+
+        if self._bubble_mask_worker is not None and self._bubble_mask_worker.isRunning():
+            self._show_status("Build Mask is already running", 2500)
+            return
+
+        selected_items = [item for item in all_items if item.isSelected()]
+        target_items = selected_items or all_items
+
+        image_path = self.canvas.current_image_path
+        if not image_path or not __import__("os").path.exists(image_path):
+            show_notification(self, "Error", "No image loaded", LEVEL_WARNING)
+            return
+
+        self.top_controls.set_build_mask_enabled(False)
+        self._show_status(
+            f"Building masks for {len(target_items)} bubble(s)...",
+            0,
+        )
+        self._bubble_mask_worker = BubbleMaskWorker(
+            service=self._bubble_mask_service,
+            image_path=image_path,
+            bubbles=[item.bubble_data for item in target_items],
+            settings=self._app_settings,
+        )
+        worker = self._bubble_mask_worker
+        worker.progress.connect(self._on_build_mask_progress)
+        worker.mask_build_finished.connect(
+            lambda updated, failed, results, items=target_items: self._on_build_mask_finished(
+                updated,
+                failed,
+                items,
+                results,
+            )
+        )
+        worker.error.connect(self._on_build_mask_error)
+        worker.finished.connect(self._on_build_mask_thread_finished)
+        self.viewmodel.suspend_photoshop_polling("Build Mask")
+        worker.start()
+
+    def _on_build_mask_progress(self, current: int, total: int, message: str):
+        suffix = f" ({current}/{total})" if total else ""
+        self._show_status(f"{message}{suffix}", 0)
+
+    def _on_build_mask_finished(self, updated_count: int, failed_count: int, items, results):
+        self.viewmodel.resume_photoshop_polling("Build Mask")
+        self.top_controls.set_build_mask_enabled(True)
+        results_by_id = {
+            result.get("id"): result
+            for result in (results or [])
+            if isinstance(result, dict)
+        }
+        for item in items or []:
+            try:
+                if item is None or sip.isdeleted(item) or item.scene() is not self.canvas.scene:
+                    continue
+                data = getattr(item, "bubble_data", None)
+                result = results_by_id.get(getattr(data, "id", None))
+                if data is not None and result is not None:
+                    self._bubble_mask_service.apply_result_to_bubble(data, result)
+                item.update()
+            except Exception:
+                pass
+        self.canvas.viewport().update()
+        self._show_status(
+            f"Build Mask complete: updated {updated_count}, failed {failed_count}",
+            5000,
+        )
+        play_action_sound("scan_done")
+
+    def _on_build_mask_error(self, msg: str):
+        self.viewmodel.resume_photoshop_polling("Build Mask")
+        self.top_controls.set_build_mask_enabled(True)
+        self._show_status(f"Build Mask failed: {msg}", 5000)
+        show_notification(self, "Error", f"Build Mask failed: {msg}", LEVEL_WARNING)
+
+    def _on_build_mask_thread_finished(self):
+        self._bubble_mask_worker = None
 
     def _on_clean_requested(self):
         """Запрос очистки багов"""
@@ -1223,6 +1311,7 @@ class MainWindowRefactored(QMainWindow):
         self._scan_pulse.stop()
         self.top_controls.set_scan_enabled(True)
         self.top_controls.set_scan_folder_enabled(True)
+        self.top_controls.set_build_mask_enabled(True)
         self._show_status(f"Scan complete: {len(bubbles)} bubbles found")
 
         # Обновить canvas с изображением и bubbles
@@ -1307,6 +1396,7 @@ class MainWindowRefactored(QMainWindow):
         """ViewModel уведомил об ошибке сканирования"""
         self._scan_pulse.stop()
         self.top_controls.set_scan_enabled(True)
+        self.top_controls.set_build_mask_enabled(True)
         self._show_status(f"Scan error: {error_msg}")
     
     def _on_error_occurred(self, error_msg: str):

@@ -135,6 +135,7 @@ class MainViewModel(QObject):
             'language_change': None,
             'psd_folder': None,
         }
+        self._photoshop_poll_suspend_count = 0
 
         # FIX (0xC0000005): callback для удаления бабла с canvas из главного потока.
         # Регистрируется из MainWindow после инициализации UI.
@@ -975,6 +976,9 @@ class MainViewModel(QObject):
     
     def _poll_photoshop_state(self):
         """Periodically sync with Photoshop state."""
+        if self._app_mode == AppMode.PSD_FOLDER or getattr(self, "_photoshop_poll_suspend_count", 0) > 0:
+            return
+
         # Skip if heavy operation is running
         if self._any_worker_active() or self.is_loading:
             return
@@ -1026,6 +1030,20 @@ class MainViewModel(QObject):
 
         except Exception as e:
             print(f"[ViewModel] Polling error: {e}")
+
+    def suspend_photoshop_polling(self, reason: str = "") -> None:
+        """Pause Photoshop COM polling while an external worker is busy."""
+        current = getattr(self, "_photoshop_poll_suspend_count", 0)
+        self._photoshop_poll_suspend_count = max(0, current) + 1
+        if reason:
+            print(f"[ViewModel] Photoshop polling suspended: {reason}")
+
+    def resume_photoshop_polling(self, reason: str = "") -> None:
+        """Resume Photoshop COM polling after an external worker finishes."""
+        current = getattr(self, "_photoshop_poll_suspend_count", 0)
+        self._photoshop_poll_suspend_count = max(0, current - 1)
+        if reason:
+            print(f"[ViewModel] Photoshop polling resumed: {reason}")
 
     def _update_active_document_preview(self):
         """Update the preview for the active document."""

@@ -21,6 +21,12 @@ class BubbleData:
     h: float  # Высота (пиксели)
 
     detected_shape: Optional[str] = None  # Auto-detected shape (rectangle, oval)
+    outer_mask_polygon: Optional[List[List[float]]] = None  # Absolute outer bubble polygon
+    text_safe_polygon: Optional[List[List[float]]] = None  # Absolute safe region for text
+    mask_confidence: float = 0.0
+    mask_status: str = "not_built"  # not_built / ok / fallback / failed
+    mask_source: str = ""  # sam / geometry_fallback
+    mask_centroid: Optional[Dict[str, float]] = None
 
     # === УВЕРЕННОСТЬ ДЕТЕКЦИИ ===
     confidence: float = 1.0  # 0.0-1.0 (от YOLO)
@@ -100,6 +106,12 @@ class BubbleData:
             'class_name': self.class_name,
             'x': self.x, 'y': self.y, 'w': self.w, 'h': self.h,
             'detected_shape': self.detected_shape,
+            'outer_mask_polygon': self.outer_mask_polygon,
+            'text_safe_polygon': self.text_safe_polygon,
+            'mask_confidence': self.mask_confidence,
+            'mask_status': self.mask_status,
+            'mask_source': self.mask_source,
+            'mask_centroid': self.mask_centroid,
             'confidence': self.confidence,
             'text_content': self.text_content,
             'original_text': self.original_text,

@@ -97,13 +97,15 @@ class JSXScriptGenerator:
         should_force_leading = bool(
             style and getattr(style, "leading", "auto") not in (None, "auto")
         )
-        use_photoshop_auto_center = bool(auto_coords and not should_force_leading)
+        auto_mode = str(auto_coords.get("mode", "")) if isinstance(auto_coords, dict) else ""
+        use_final_frame_coords = auto_mode in ("fast_alt_frame", "mask_center", "detection_center")
+        use_photoshop_auto_center = bool(auto_coords and not should_force_leading and not use_final_frame_coords)
         if auto_coords:
             if 'x' in auto_coords:
                 x = _safe_float_clamp(auto_coords['x'], x)
             if 'w' in auto_coords:
                 w = _safe_float_clamp(auto_coords['w'], w)
-            if not use_photoshop_auto_center:
+            if not use_photoshop_auto_center or use_final_frame_coords:
                 if 'y' in auto_coords:
                     y = _safe_float_clamp(auto_coords['y'], y)
                 if 'h' in auto_coords:
@@ -267,16 +269,15 @@ class JSXScriptGenerator:
     def _generate_fixed_baseline_block(self, fixed_baseline_px: float) -> str:
         """Applies Fixed First Baseline via ActionManager on the active text layer.
         
-        fixed_baseline_px is in 72-DPI points (canvas space).
-        By using charIDToTypeID("#Pnt"), Photoshop will correctly map this to 
-        the internal document resolution.
+        fixed_baseline_px is authored in canvas pixels. Photoshop's fixed
+        baseline field is a point value, so JSX converts it with coordRatio.
         """
         return f"""
         // === Fixed First Baseline ===
         doc.activeLayer = textLayer;
         (function() {{
             try {{
-                var fixedBlPt = {fixed_baseline_px:.4f};
+                var fixedBlPt = {fixed_baseline_px:.4f} * coordRatio;
                 var idSet = stringIDToTypeID("set");
                 var ref = new ActionReference();
                 ref.putEnumerated(
@@ -334,14 +335,14 @@ class JSXScriptGenerator:
                 styleDesc.putUnitDouble(
                     stringIDToTypeID("leading"),
                     stringIDToTypeID("pointsUnit"),
-                    {computed_leading_pt:.4f}
+                    {computed_leading_pt:.4f} * coordRatio
                 );
                 desc.putObject(stringIDToTypeID("to"), stringIDToTypeID("textStyle"), styleDesc);
                 executeAction(idSet, desc, DialogModes.NO);
             }} catch(e) {{
                 try {{
                     textItem.autoLeading = false;
-                    textItem.leading = new UnitValue({computed_leading_pt:.4f}, 'pt');
+                    textItem.leading = new UnitValue({computed_leading_pt:.4f} * coordRatio, 'pt');
                 }} catch(e2) {{}}
             }}
         }})();
@@ -387,18 +388,16 @@ class JSXScriptGenerator:
             }}
             function _applyFrame(topPx, heightPx) {{
                 textItem.position = [
-                    new UnitValue(x, 'pt'),
-                    new UnitValue(topPx * coordRatio, 'pt')
+                    new UnitValue(x, 'px'),
+                    new UnitValue(topPx, 'px')
                 ];
-                textItem.height = new UnitValue(heightPx * coordRatio, 'pt');
+                textItem.height = new UnitValue(heightPx, 'px');
             }}
             try {{
-                var bubbleTopPt = {bubble_y_pt:.4f};
-                var bubbleHeightPt = {bubble_h_pt:.4f};
+                var bubbleTopPx = {bubble_y_pt:.4f};
+                var bubbleHeightPx = {bubble_h_pt:.4f};
                 var lineCount = {int(line_count)};
                 var fontPx = {font_px:.4f};
-                var bubbleTopPx = bubbleTopPt / coordRatio;
-                var bubbleHeightPx = bubbleHeightPt / coordRatio;
                 var bubbleMidPx = bubbleTopPx + (bubbleHeightPx / 2.0);
                 var desiredPadPx = 2.0;
                 var opticalRadiusPx = 1;
@@ -521,10 +520,10 @@ class JSXScriptGenerator:
         if raw.startswith("*"):
             raw = raw[1:].lstrip()
         safe_text = TextUtils.sanitize_safe_text(raw or "...")
-        text_escaped = (safe_text
+        normalized_text = safe_text.replace('\r\n', '\n').replace('\r', '\n')
+        text_escaped = (normalized_text
             .replace('\\', '\\\\')
             .replace('"', '\\"')
-            .replace('\r', '\\r')
             .replace('\n', '\\r')
             .replace('\t', '\\t'))
         for c in ('\x00', '\x01', '\x02', '\x03', '\x04', '\x05', '\x06', '\x07',
@@ -578,15 +577,17 @@ class JSXScriptGenerator:
         // ВАЖНО: Для PARAGRAPHTEXT сначала устанавливаем kind, потом координаты
         textItem.kind = TextType.PARAGRAPHTEXT;
         
-        // Use UnitValue with 'pt' (Points) units for absolute coordinate stability.
-        // Python passes values in 72-DPI 'Points' (Canvas Space).
-        // Photoshop interprets 'pt' as (v/72) * doc.resolution in pixels.
-        textItem.position = [new UnitValue({pos_x}, 'pt'), new UnitValue({pos_y}, 'pt')];
-        textItem.width = new UnitValue({width}, 'pt');
-        textItem.height = new UnitValue({height}, 'pt');
+        // CRITICAL PPI CONTRACT - DO NOT CHANGE WITHOUT A 350 PPI PHOTOSHOP SMOKE TEST.
+        // x/y/w/h are Photoshop pixel coordinates. Using 'pt' here scales them by
+        // doc.resolution / 72 and places text far away in non-72-PPI documents.
+        // font_px and leading are canvas pixel typography values; Photoshop type
+        // APIs expect points, so they are the only values converted by coordRatio.
+        textItem.position = [new UnitValue({pos_x}, 'px'), new UnitValue({pos_y}, 'px')];
+        textItem.width = new UnitValue({width}, 'px');
+        textItem.height = new UnitValue({height}, 'px');
 
-        // Font size in Points.
-        textItem.size = new UnitValue({font_var}, 'pt');
+        // Font size converted from canvas pixels to document points.
+        textItem.size = new UnitValue({font_var} * coordRatio, 'pt');
         textItem.font = "{font_name}";
         
         // Text content
@@ -599,8 +600,8 @@ class JSXScriptGenerator:
         var compLeading = {leading_val};
         if (compLeading !== null && compLeading > 0) {{
             textItem.autoLeading = false;
-            // leading_val is in Points (72 DPI).
-            textItem.leading = new UnitValue(compLeading, 'pt');
+            // leading_val is a canvas pixel value; convert to document points.
+            textItem.leading = new UnitValue(compLeading * coordRatio, 'pt');
         }} else if (textItem.kind == TextType.PARAGRAPHTEXT) {{
             textItem.autoLeading = true;
         }}

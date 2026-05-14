@@ -34,3 +34,6 @@ uharfbuzz>=0.25.0
 freetype-py>=2.4.0
 pyphen>=0.14.0
 shapely>=2.0.0
+
+# --- Optional Bubble Mask SAM backend ---
+transformers>=4.48.0

@@ -23,6 +23,7 @@ class TopControlsWidget(QWidget):
     scan_requested = pyqtSignal()
     clean_requested = pyqtSignal()
     detect_styles_requested = pyqtSignal()
+    build_mask_requested = pyqtSignal()
     load_redakt_requested = pyqtSignal()
     paste_redakt_vector_requested = pyqtSignal()
     clear_redakt_requested = pyqtSignal()
@@ -177,6 +178,15 @@ class TopControlsWidget(QWidget):
         self.btn_styles.setStyleSheet(
             self.btn_styles.styleSheet() + "QPushButton { color: #BB88FF; border: 1px solid #1A1A1A; }")
         layout.addWidget(self.btn_styles)
+
+        self.btn_build_mask = QPushButton("Build Mask")
+        self.btn_build_mask.setToolTip("Build bubble masks for selected bubbles or all current bubbles")
+        self.btn_build_mask.clicked.connect(lambda: self.build_mask_requested.emit())
+        self._style_button(self.btn_build_mask)
+        self._set_standard_icon(self.btn_build_mask, QStyle.StandardPixmap.SP_FileDialogInfoView)
+        self.btn_build_mask.setStyleSheet(
+            self.btn_build_mask.styleSheet() + "QPushButton { color: #6DE0B5; border: 1px solid #1A1A1A; }")
+        layout.addWidget(self.btn_build_mask)
 
         # Формовка текста под баблы (форма по классу, шейпинг + layout)
         self.btn_form_text = QPushButton("Form Text")
@@ -481,6 +491,10 @@ class TopControlsWidget(QWidget):
     def set_styles_enabled(self, enabled: bool):
         """Включить/выключить кнопку Detect Styles"""
         self.btn_styles.setEnabled(enabled)
+
+    def set_build_mask_enabled(self, enabled: bool):
+        """Enable/disable Build Mask button."""
+        self.btn_build_mask.setEnabled(enabled)
     
     def update_redakt_button_text(self, lines_count: int):
         """Обновить текст кнопки Load Redakt"""

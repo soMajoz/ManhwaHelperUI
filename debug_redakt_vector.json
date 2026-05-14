@@ -1,0 +1,457 @@
+{
+  "bubbles_to_match": 102,
+  "redakt_pool": 107,
+  "matches_count": 90,
+  "matches": [
+    {
+      "bubble_id": 11,
+      "redakt_index": 0,
+      "score": 0.6390389800071716
+    },
+    {
+      "bubble_id": 12,
+      "redakt_index": 1,
+      "score": 0.7879069447517395
+    },
+    {
+      "bubble_id": 72,
+      "redakt_index": 2,
+      "score": 0.48609673976898193
+    },
+    {
+      "bubble_id": 53,
+      "redakt_index": 3,
+      "score": 0.42607539892196655
+    },
+    {
+      "bubble_id": 71,
+      "redakt_index": 4,
+      "score": 0.6233830451965332
+    },
+    {
+      "bubble_id": 111,
+      "redakt_index": 5,
+      "score": 0.6455752849578857
+    },
+    {
+      "bubble_id": 0,
+      "redakt_index": 7,
+      "score": 0.6147459149360657
+    },
+    {
+      "bubble_id": 18,
+      "redakt_index": 8,
+      "score": 0.4781486988067627
+    },
+    {
+      "bubble_id": 63,
+      "redakt_index": 9,
+      "score": 0.5560390949249268
+    },
+    {
+      "bubble_id": 43,
+      "redakt_index": 10,
+      "score": 0.5516470670700073
+    },
+    {
+      "bubble_id": 16,
+      "redakt_index": 11,
+      "score": 0.758579671382904
+    },
+    {
+      "bubble_id": 48,
+      "redakt_index": 12,
+      "score": 0.43842363357543945
+    },
+    {
+      "bubble_id": 81,
+      "redakt_index": 13,
+      "score": 0.64066082239151
+    },
+    {
+      "bubble_id": 94,
+      "redakt_index": 14,
+      "score": 0.49388840794563293
+    },
+    {
+      "bubble_id": 87,
+      "redakt_index": 15,
+      "score": 0.5342417359352112
+    },
+    {
+      "bubble_id": 95,
+      "redakt_index": 16,
+      "score": 0.6963886022567749
+    },
+    {
+      "bubble_id": 136,
+      "redakt_index": 17,
+      "score": 0.3390118479728699
+    },
+    {
+      "bubble_id": 29,
+      "redakt_index": 18,
+      "score": 0.3272092640399933
+    },
+    {
+      "bubble_id": 30,
+      "redakt_index": 20,
+      "score": 0.5655710697174072
+    },
+    {
+      "bubble_id": 1,
+      "redakt_index": 21,
+      "score": 0.47291046380996704
+    },
+    {
+      "bubble_id": 4,
+      "redakt_index": 22,
+      "score": 0.47688987851142883
+    },
+    {
+      "bubble_id": 74,
+      "redakt_index": 23,
+      "score": 0.6037188768386841
+    },
+    {
+      "bubble_id": 92,
+      "redakt_index": 24,
+      "score": 0.42144837975502014
+    },
+    {
+      "bubble_id": 91,
+      "redakt_index": 25,
+      "score": 0.38240790367126465
+    },
+    {
+      "bubble_id": 96,
+      "redakt_index": 26,
+      "score": 0.6071436405181885
+    },
+    {
+      "bubble_id": 76,
+      "redakt_index": 27,
+      "score": 0.6154564619064331
+    },
+    {
+      "bubble_id": 13,
+      "redakt_index": 28,
+      "score": 0.6845242381095886
+    },
+    {
+      "bubble_id": 36,
+      "redakt_index": 29,
+      "score": 0.5848588347434998
+    },
+    {
+      "bubble_id": 90,
+      "redakt_index": 30,
+      "score": 0.6735193729400635
+    },
+    {
+      "bubble_id": 128,
+      "redakt_index": 31,
+      "score": 0.5182609558105469
+    },
+    {
+      "bubble_id": 86,
+      "redakt_index": 33,
+      "score": 0.46357107162475586
+    },
+    {
+      "bubble_id": 47,
+      "redakt_index": 36,
+      "score": 0.6736480593681335
+    },
+    {
+      "bubble_id": 40,
+      "redakt_index": 37,
+      "score": 0.711151659488678
+    },
+    {
+      "bubble_id": 28,
+      "redakt_index": 38,
+      "score": 0.7452202439308167
+    },
+    {
+      "bubble_id": 60,
+      "redakt_index": 39,
+      "score": 0.5293253064155579
+    },
+    {
+      "bubble_id": 8,
+      "redakt_index": 40,
+      "score": 0.7520321607589722
+    },
+    {
+      "bubble_id": 58,
+      "redakt_index": 41,
+      "score": 0.5378203392028809
+    },
+    {
+      "bubble_id": 31,
+      "redakt_index": 42,
+      "score": 0.6520655155181885
+    },
+    {
+      "bubble_id": 67,
+      "redakt_index": 43,
+      "score": 0.6125973463058472
+    },
+    {
+      "bubble_id": 109,
+      "redakt_index": 44,
+      "score": 0.648789644241333
+    },
+    {
+      "bubble_id": 38,
+      "redakt_index": 46,
+      "score": 0.5481194853782654
+    },
+    {
+      "bubble_id": 57,
+      "redakt_index": 47,
+      "score": 0.7121690511703491
+    },
+    {
+      "bubble_id": 19,
+      "redakt_index": 48,
+      "score": 0.4465143382549286
+    },
+    {
+      "bubble_id": 106,
+      "redakt_index": 49,
+      "score": 0.5762343406677246
+    },
+    {
+      "bubble_id": 61,
+      "redakt_index": 50,
+      "score": 0.3233538866043091
+    },
+    {
+      "bubble_id": 22,
+      "redakt_index": 51,
+      "score": 0.5545186996459961
+    },
+    {
+      "bubble_id": 14,
+      "redakt_index": 52,
+      "score": 0.403717041015625
+    },
+    {
+      "bubble_id": 64,
+      "redakt_index": 53,
+      "score": 0.7162426710128784
+    },
+    {
+      "bubble_id": 80,
+      "redakt_index": 54,
+      "score": 0.7525403499603271
+    },
+    {
+      "bubble_id": 79,
+      "redakt_index": 55,
+      "score": 0.5570551156997681
+    },
+    {
+      "bubble_id": 103,
+      "redakt_index": 61,
+      "score": 0.5548193454742432
+    },
+    {
+      "bubble_id": 70,
+      "redakt_index": 63,
+      "score": 0.47165781259536743
+    },
+    {
+      "bubble_id": 26,
+      "redakt_index": 64,
+      "score": 0.5738569498062134
+    },
+    {
+      "bubble_id": 3,
+      "redakt_index": 65,
+      "score": 0.3745509684085846
+    },
+    {
+      "bubble_id": 69,
+      "redakt_index": 66,
+      "score": 0.7693613767623901
+    },
+    {
+      "bubble_id": 6,
+      "redakt_index": 67,
+      "score": 0.8025160431861877
+    },
+    {
+      "bubble_id": 2,
+      "redakt_index": 68,
+      "score": 0.6276441812515259
+    },
+    {
+      "bubble_id": 7,
+      "redakt_index": 69,
+      "score": 0.7483187317848206
+    },
+    {
+      "bubble_id": 15,
+      "redakt_index": 70,
+      "score": 0.5901916027069092
+    },
+    {
+      "bubble_id": 78,
+      "redakt_index": 72,
+      "score": 0.6714559197425842
+    },
+    {
+      "bubble_id": 24,
+      "redakt_index": 73,
+      "score": 0.7057017683982849
+    },
+    {
+      "bubble_id": 21,
+      "redakt_index": 74,
+      "score": 0.5592700242996216
+    },
+    {
+      "bubble_id": 42,
+      "redakt_index": 75,
+      "score": 0.8280662298202515
+    },
+    {
+      "bubble_id": 23,
+      "redakt_index": 76,
+      "score": 0.7760934829711914
+    },
+    {
+      "bubble_id": 33,
+      "redakt_index": 77,
+      "score": 0.5156010985374451
+    },
+    {
+      "bubble_id": 9,
+      "redakt_index": 78,
+      "score": 0.6058903932571411
+    },
+    {
+      "bubble_id": 44,
+      "redakt_index": 80,
+      "score": 0.6356543898582458
+    },
+    {
+      "bubble_id": 51,
+      "redakt_index": 81,
+      "score": 0.576871395111084
+    },
+    {
+      "bubble_id": 5,
+      "redakt_index": 82,
+      "score": 0.7689850330352783
+    },
+    {
+      "bubble_id": 50,
+      "redakt_index": 83,
+      "score": 0.500780463218689
+    },
+    {
+      "bubble_id": 56,
+      "redakt_index": 84,
+      "score": 0.5184004306793213
+    },
+    {
+      "bubble_id": 17,
+      "redakt_index": 85,
+      "score": 0.4199520945549011
+    },
+    {
+      "bubble_id": 52,
+      "redakt_index": 86,
+      "score": 0.5375111699104309
+    },
+    {
+      "bubble_id": 46,
+      "redakt_index": 87,
+      "score": 0.5433102250099182
+    },
+    {
+      "bubble_id": 39,
+      "redakt_index": 88,
+      "score": 0.607633113861084
+    },
+    {
+      "bubble_id": 35,
+      "redakt_index": 89,
+      "score": 0.8023546934127808
+    },
+    {
+      "bubble_id": 27,
+      "redakt_index": 90,
+      "score": 0.7283036708831787
+    },
+    {
+      "bubble_id": 84,
+      "redakt_index": 92,
+      "score": 0.43361449241638184
+    },
+    {
+      "bubble_id": 77,
+      "redakt_index": 93,
+      "score": 0.6049697995185852
+    },
+    {
+      "bubble_id": 25,
+      "redakt_index": 94,
+      "score": 0.6069738268852234
+    },
+    {
+      "bubble_id": 54,
+      "redakt_index": 95,
+      "score": 0.5825360417366028
+    },
+    {
+      "bubble_id": 34,
+      "redakt_index": 96,
+      "score": 0.42720523476600647
+    },
+    {
+      "bubble_id": 75,
+      "redakt_index": 97,
+      "score": 0.39093661308288574
+    },
+    {
+      "bubble_id": 32,
+      "redakt_index": 98,
+      "score": 0.4100719690322876
+    },
+    {
+      "bubble_id": 41,
+      "redakt_index": 99,
+      "score": 0.32565179467201233
+    },
+    {
+      "bubble_id": 59,
+      "redakt_index": 100,
+      "score": 0.5945621728897095
+    },
+    {
+      "bubble_id": 65,
+      "redakt_index": 103,
+      "score": 0.32118111848831177
+    },
+    {
+      "bubble_id": 68,
+      "redakt_index": 104,
+      "score": 0.4018476903438568
+    },
+    {
+      "bubble_id": 62,
+      "redakt_index": 105,
+      "score": 0.45911508798599243
+    },
+    {
+      "bubble_id": 107,
+      "redakt_index": 106,
+      "score": 0.38194698095321655
+    }
+  ]
+}

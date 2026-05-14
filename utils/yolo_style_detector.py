@@ -204,7 +204,12 @@ class YOLOSegmentStyleDetector:
             print(f"[StyleDetector] {msg}")
 
 
-    def detect_styles(self, full_image: np.ndarray, bbox: Tuple[int, int, int, int]) -> Dict[str, Any]:
+    def detect_styles(
+        self,
+        full_image: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        region_mask: Optional[np.ndarray] = None,
+    ) -> Dict[str, Any]:
         """
         Анализирует стили детекции. Возвращает словарь в формате StyleDetector,
         совместимый с BubbleData.update_from_style_detector().
@@ -251,6 +256,15 @@ class YOLOSegmentStyleDetector:
 
 
         h_roi, w_roi = roi_used.shape[:2]
+        if region_mask is not None:
+            try:
+                if region_mask.shape[:2] != (h_roi, w_roi):
+                    region_mask = cv2.resize(region_mask, (w_roi, h_roi), interpolation=cv2.INTER_NEAREST)
+                region_mask = (region_mask > 0).astype(np.uint8) * 255
+                for class_id, class_mask in list(class_masks.items()):
+                    class_masks[class_id] = cv2.bitwise_and(class_mask, region_mask)
+            except Exception:
+                region_mask = None
         # Исключаем пересечения: обводка без текста, свечение без текста и обводки
         text_mask = class_masks.get(0, np.zeros((h_roi, w_roi), dtype=np.uint8))
         stroke_mask_raw = class_masks.get(1)

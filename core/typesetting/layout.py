@@ -75,7 +75,7 @@ def _line_text_from_range(
 
 def _extract_word_tokens(text: str) -> List[str]:
     """Return word-like tokens, preserving internal hyphens for compounds."""
-    return re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", text, flags=re.UNICODE)
+    return re.findall(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*", text, flags=re.UNICODE)
 
 
 def _normalize_token(token: str) -> str:
@@ -529,6 +529,7 @@ class ShapeTypesetter:
             preprocessed_text=preprocessed_text,
             profile=profile,
             bubble_h=bubble_h,
+            bubble_w=maxx - minx,
             preferred_line_count=preferred_line_count,
         )
 
@@ -613,30 +614,27 @@ class ShapeTypesetter:
                     ends_with_hyphen=is_hyphenated,
                 ))
             
-            # --- POST-LAYOUT GUARD: STRICT REF 134 ALIGNMENT ---
+            # --- POST-LAYOUT GUARD ---
             num_placed = len(result)
             char_count = len(preprocessed_text)
             
             if profile == "oval":
-                # Strict Ref 134 mapping
-                if char_count < 15: 
-                    if num_placed > 1: continue 
-                elif char_count < 24:
-                    if num_placed > 2: continue
-                elif char_count < 45:
-                    if num_placed > 3: continue
-                elif char_count < 75:
-                    if num_placed > 4: continue
-                
-                # Minimum lines for TALL bubbles
+                # Keep only a loose lower bound for tall bubbles.
+                # Hard upper caps by char count reject many manual-like
+                # 4-5 line layouts that already won candidate scoring.
                 try:
                     minx, miny, maxx, maxy = self.polygon.bounds
                     h = maxy - miny
                     w = maxx - minx
                     bubble_ar = w / h if h > 0 else 1.0
-                    if bubble_ar < 1.1 and char_count > 15 and num_placed < 2:
-                        continue
-                    if bubble_ar < 0.8 and char_count > 25 and num_placed < 3:
+                    min_lines_expected = 1
+                    if preferred_line_count is not None:
+                        min_lines_expected = max(min_lines_expected, int(preferred_line_count) - 1)
+                    if bubble_ar < 1.1 and char_count > 15:
+                        min_lines_expected = max(min_lines_expected, 2)
+                    if bubble_ar < 0.8 and char_count > 25:
+                        min_lines_expected = max(min_lines_expected, 3)
+                    if num_placed < min_lines_expected:
                         continue
                 except:
                     pass
@@ -663,6 +661,7 @@ class ShapeTypesetter:
         preprocessed_text: str = "",
         profile: str = "oval",
         bubble_h: float = 0.0,
+        bubble_w: float = 0.0,
         preferred_line_count: Optional[int] = None,
     ) -> List[Tuple[int, float, int, List[Tuple[int, int]], List[bool]]]:
         """
@@ -676,11 +675,19 @@ class ShapeTypesetter:
 
         is_single_word = len(preprocessed_text.split()) <= 1
         is_short_sentence = len(preprocessed_text) < 45
+        is_dense_oval_text = (
+            profile == "oval"
+            and len(_extract_word_tokens(preprocessed_text)) >= 7
+            and len(preprocessed_text.strip()) >= 45
+        )
 
         for use_hyphens in (False, True):
             # Guard: don't hyphenate very short text or single short words
             if use_hyphens and (len(preprocessed_text) < 15):
-                continue
+                tokens = _extract_word_tokens(preprocessed_text)
+                max_token_len = max((len(_normalize_token(token)) for token in tokens), default=0)
+                if not (len(tokens) == 1 and max_token_len >= 10):
+                    continue
             
             breaks = all_breaks if use_hyphens else space_breaks
 
@@ -697,7 +704,7 @@ class ShapeTypesetter:
                     trial_n, ranges, hyphen_flags, profile, target_ratios,
                     atoms, n, cum_advances, target_aspect_ratio,
                     is_single_word, is_short_sentence, preprocessed_text,
-                    bubble_h, self.leading_px, preferred_line_count
+                    bubble_h, bubble_w, self.leading_px, preferred_line_count
                 )
 
                 if eval_res:
@@ -890,7 +897,7 @@ class ShapeTypesetter:
         self, trial_n, ranges, hyphen_flags, profile, target_ratios,
         atoms, n, cum_advances, target_aspect_ratio,
         is_single_word, is_short_sentence, preprocessed_text,
-        bubble_h=0.0, leading_px=0.0, preferred_line_count: Optional[int] = None
+        bubble_h=0.0, bubble_w=0.0, leading_px=0.0, preferred_line_count: Optional[int] = None
     ):
         """
         Improved candidate evaluator:
@@ -935,8 +942,21 @@ class ShapeTypesetter:
         char_count = len(preprocessed_text.strip())
         word_count = len(_extract_word_tokens(preprocessed_text))
         bubble_ar = max(0.1, target_aspect_ratio or 1.0)
+        bubble_geom_ar = max(0.1, (bubble_w / bubble_h) if bubble_h > 0 and bubble_w > 0 else bubble_ar)
         is_box_profile = profile in ("box", "background")
         is_background_profile = profile == "background"
+        is_dense_oval_text = (
+            profile == "oval"
+            and word_count >= 7
+            and char_count >= 48
+            and bubble_geom_ar <= 1.20
+        )
+        is_very_dense_oval_text = (
+            profile == "oval"
+            and word_count >= 8
+            and char_count >= 58
+            and bubble_geom_ar <= 1.18
+        )
 
         for li in range(1, len(ranges)):
             idx = ranges[li][0]
@@ -950,13 +970,19 @@ class ShapeTypesetter:
             if trial_n == 2:
                 min_ratio = 0.82
                 has_single_short_word_line = False
+                shortest_word_len = min(
+                    (len(_normalize_token(word)) for words in line_words for word in words if _normalize_token(word)),
+                    default=0,
+                )
                 for words in line_words:
                     if len(words) == 1:
                         token = _normalize_token(words[0])
                         if token and len(token) <= 4:
                             has_single_short_word_line = True
                             break
-                if word_count <= 3 and char_count <= 32 and has_single_short_word_line:
+                if preferred_line_count == 2 and word_count == 2 and shortest_word_len <= 3:
+                    min_ratio = 0.14
+                elif word_count <= 3 and char_count <= 32 and has_single_short_word_line:
                     min_ratio = 0.22
                 elif preferred_line_count == 2:
                     min_ratio = 0.46
@@ -965,17 +991,16 @@ class ShapeTypesetter:
                 if min(line_widths) / max_w < min_ratio:
                     return None
             else:
-                mid_r = trial_n // 2
                 jitter = max_w * (0.06 if trial_n <= 4 else 0.10)
-                for i in range(mid_r):
+                center_l = (trial_n - 1) // 2
+                center_r = trial_n // 2
+                for i in range(center_l):
                     if line_widths[i] > line_widths[i + 1] + jitter:
                         return None
-                for i in range(mid_r, trial_n - 1):
+                for i in range(center_r, trial_n - 1):
                     if line_widths[i] < line_widths[i + 1] - jitter:
                         return None
 
-                center_l = (trial_n - 1) // 2
-                center_r = trial_n // 2
                 if line_widths[center_l] < max_w * 0.74 or line_widths[center_r] < max_w * 0.74:
                     return None
 
@@ -992,6 +1017,14 @@ class ShapeTypesetter:
 
         score = 0.0
         score += hyphen_count * 3000.0
+
+        if profile == "oval" and hyphen_flags and trial_n >= 4:
+            if hyphen_flags[0]:
+                score += 12000.0
+                if len(line_words[0]) >= 2:
+                    score += 6000.0
+            if hyphen_flags[-1]:
+                score += 9000.0
 
         text_h = trial_n * (leading_px or self.leading_px)
         text_ar = max_w / text_h if text_h > 0 else 1.0
@@ -1055,6 +1088,12 @@ class ShapeTypesetter:
                 if jump > 0.20:
                     score += ((jump - 0.20) ** 2) * (9000.0 if is_background_profile else 17000.0)
 
+            if trial_n == 2 and not is_background_profile:
+                pair_gap = abs(actual_ratios[0] - actual_ratios[1])
+                score += pair_gap * 9000.0
+                if actual_ratios[0] > 0.92 and actual_ratios[1] < 0.84:
+                    score += (actual_ratios[0] - actual_ratios[1]) * 20000.0
+
             if trial_n >= 3:
                 for i in range(1, trial_n - 1):
                     if actual_ratios[i] < 0.68:
@@ -1069,6 +1108,7 @@ class ShapeTypesetter:
             stripped = line_texts[i].strip()
             ends_punct = any(stripped.endswith(p) for p in TAIL_PUNCTUATION)
             is_edge = i in (0, trial_n - 1)
+            first_token = _normalize_token(words[0]) if words else ""
 
             if not is_edge and len(words) <= 1:
                 token = _normalize_token(words[0]) if words else ""
@@ -1089,6 +1129,14 @@ class ShapeTypesetter:
                 elif len(words) <= 2:
                     tail_penalty *= 0.65
                 score += tail_penalty
+
+        if profile == "oval" and trial_n >= 4 and line_words:
+            first_ratio = actual_ratios[0] if actual_ratios else 0.0
+            first_word_count = len(line_words[0])
+            if first_word_count >= 2 and first_ratio > 0.70:
+                score += (first_ratio - 0.70) * 12000.0
+            if first_word_count >= 3:
+                score += 7000.0
 
         if trial_n == 1 and not is_single_word:
             if is_background_profile:
@@ -1160,6 +1208,10 @@ class ShapeTypesetter:
             ideal_n = max(ideal_n, 3)
         if "-" in preprocessed_text and word_count >= 3 and char_count >= 18:
             ideal_n = max(ideal_n, 2)
+        if is_dense_oval_text:
+            ideal_n = max(ideal_n, 5)
+        if is_very_dense_oval_text:
+            ideal_n = max(ideal_n, 6)
 
         if preferred_line_count is not None:
             preferred_line_count = max(1, int(preferred_line_count))
@@ -1176,9 +1228,14 @@ class ShapeTypesetter:
 
         if preferred_line_count is not None:
             miss = abs(trial_n - preferred_line_count)
-            score += miss * (3500.0 if is_background_profile else 4200.0 if is_box_profile else 4800.0)
-            if miss >= 2:
-                score += (miss - 1) * (5000.0 if is_background_profile else 7000.0 if is_box_profile else 8500.0)
+            if is_dense_oval_text and trial_n > preferred_line_count and trial_n <= preferred_line_count + 2:
+                score += miss * 1800.0
+                if miss >= 2:
+                    score += (miss - 1) * 2500.0
+            else:
+                score += miss * (3500.0 if is_background_profile else 4200.0 if is_box_profile else 4800.0)
+                if miss >= 2:
+                    score += (miss - 1) * (5000.0 if is_background_profile else 7000.0 if is_box_profile else 8500.0)
 
         if trial_n == 1:
             score -= 2000.0
@@ -1213,15 +1270,17 @@ class ShapeTypesetter:
         elif trial_n <= 4:
             tier = 1 if hyphen_count <= 1 else 2
         elif trial_n <= 5:
-            tier = 1 if hyphen_count == 0 else 2
+            tier = 1 if hyphen_count <= 1 else 2
 
         if preferred_line_count is not None:
             miss = abs(trial_n - preferred_line_count)
             if miss >= 2:
-                tier = max(tier, 3 if is_background_profile else 4)
-            elif miss == 1 and tier == 1 and (profile == "oval" or is_box_profile):
+                if is_dense_oval_text and trial_n > preferred_line_count and trial_n <= preferred_line_count + 2:
+                    tier = max(tier, 2)
+                else:
+                    tier = max(tier, 3 if is_background_profile else 4)
+            elif miss == 1 and tier == 1 and (is_box_profile or (profile == "oval" and trial_n <= 4)):
                 tier = 2
-
         return (tier, score, trial_n, ranges, hyphen_flags)
 
     def _distribute_to_shape(

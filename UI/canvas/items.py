@@ -1,6 +1,6 @@
 from PyQt6.QtWidgets import QGraphicsRectItem, QGraphicsItem, QGraphicsSimpleTextItem, QGraphicsDropShadowEffect, QMenu
-from PyQt6.QtGui import QPen, QColor, QFont, QBrush, QAction, QPainter
-from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPen, QColor, QFont, QBrush, QAction, QPainter, QPolygonF
+from PyQt6.QtCore import Qt, QPointF
 
 from .consts import CLASS_COLORS, CLASS_NAMES, HANDLE_SIZE, SCREEN_HIT_MARGIN
 from .enums import ToolMode
@@ -44,6 +44,14 @@ class BubbleItem(QGraphicsRectItem):
         changed_class = (self.cls_id != new_data.class_id)
         changed_text = (current_data.text_content != new_data.text_content or
                         current_data.confidence != new_data.confidence)
+        changed_mask = (
+            current_data.outer_mask_polygon != new_data.outer_mask_polygon or
+            current_data.text_safe_polygon != new_data.text_safe_polygon or
+            current_data.mask_status != new_data.mask_status or
+            current_data.mask_source != new_data.mask_source or
+            current_data.mask_confidence != new_data.mask_confidence or
+            current_data.mask_centroid != new_data.mask_centroid
+        )
         self.bubble_data = new_data
 
         if changed_geom:
@@ -61,7 +69,7 @@ class BubbleItem(QGraphicsRectItem):
             name = CLASS_NAMES.get(self.cls_id, str(self.cls_id))
             self.label_item.setText(f"{name} {self.bubble_data.confidence:.2f}")
 
-        if changed_geom or changed_class or changed_text:
+        if changed_geom or changed_class or changed_text or changed_mask:
             self.update()
 
     def paint(self, painter, option, widget=None):
@@ -92,6 +100,26 @@ class BubbleItem(QGraphicsRectItem):
             int(center.y() + cross_size),
         )
         painter.restore()
+
+        outer_polygon = getattr(self.bubble_data, "outer_mask_polygon", None)
+        if outer_polygon and len(outer_polygon) >= 3:
+            painter.save()
+            outer_pen = QPen(QColor("#55FF88"), 2 if self.isSelected() else 1)
+            outer_pen.setCosmetic(True)
+            painter.setPen(outer_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(QPolygonF([QPointF(float(px), float(py)) for px, py in outer_polygon]))
+            painter.restore()
+
+        text_safe_polygon = getattr(self.bubble_data, "text_safe_polygon", None)
+        if text_safe_polygon and len(text_safe_polygon) >= 3:
+            painter.save()
+            safe_pen = QPen(QColor("#FF6666"), 2 if self.isSelected() else 1)
+            safe_pen.setCosmetic(True)
+            painter.setPen(safe_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(QPolygonF([QPointF(float(px), float(py)) for px, py in text_safe_polygon]))
+            painter.restore()
 
     def _setup_label(self):
         name = CLASS_NAMES.get(self.cls_id, str(self.cls_id))

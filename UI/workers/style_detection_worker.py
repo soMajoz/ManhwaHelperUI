@@ -9,6 +9,32 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 
+def _build_local_region_mask(bubble) -> np.ndarray | None:
+    points = getattr(bubble, "text_safe_polygon", None) or getattr(bubble, "outer_mask_polygon", None)
+    if not points or len(points) < 3:
+        return None
+
+    width = max(1, int(getattr(bubble, "w", 1)))
+    height = max(1, int(getattr(bubble, "h", 1)))
+    offset_x = float(getattr(bubble, "x", 0.0))
+    offset_y = float(getattr(bubble, "y", 0.0))
+    local_points = []
+    for point in points:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        local_points.append([
+            int(round(float(point[0]) - offset_x)),
+            int(round(float(point[1]) - offset_y)),
+        ])
+
+    if len(local_points) < 3:
+        return None
+
+    mask = np.zeros((height, width), dtype=np.uint8)
+    cv2.fillPoly(mask, [np.array(local_points, dtype=np.int32)], 255)
+    return mask
+
+
 class StyleDetectionWorker(QThread):
     """
     Worker для анализа стилей всех bubbles в фоне (UI не блокируется).
@@ -89,7 +115,11 @@ class StyleDetectionWorker(QThread):
 
                 try:
                     bbox = (snap['x'], snap['y'], snap['w'], snap['h'])
-                    detected_styles = detector.detect_styles(full_img, bbox)
+                    region_mask = _build_local_region_mask(snap['data_obj'])
+                    try:
+                        detected_styles = detector.detect_styles(full_img, bbox, region_mask=region_mask)
+                    except TypeError:
+                        detected_styles = detector.detect_styles(full_img, bbox)
                     # Обновляем данные (Python-объект, это безопасно)
                     snap['data_obj'].update_from_style_detector(detected_styles)
                     analyzed_count += 1

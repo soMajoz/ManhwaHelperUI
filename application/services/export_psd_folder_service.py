@@ -12,12 +12,14 @@ Export PSD Folder Service — экспорт баблов в PSD-файлы че
 """
 
 import copy
+import math
 import os
 import traceback
 from collections import OrderedDict
 from typing import List, Dict, Optional, Tuple, Any
 
 from utils.types_struct import BubbleData
+from utils.color_converter import ColorConverter
 from application.services.psd_folder_service import PSDFolderService, PSDPageInfo
 
 
@@ -126,9 +128,11 @@ class ExportPSDFolderService:
                 # 3. Получить DPI открытого документа
                 document_dpi = screenshot_svc.get_document_resolution()
 
-                # 4. Добавить текстовые слои для каждого бабла
+                # 4. Подготовить все баблы страницы, затем одним scratch-документом
+                # посчитать Alt-equivalent shrink до создания слоев в тяжелом PSD.
                 count = 0
                 debug_bubbles: List[BubbleData] = []
+                prepared_items: List[Tuple[BubbleData, Any]] = []
                 for bubble in page_bubbles:
                     try:
                         local_bubble = self._to_local_bubble(bubble, page)
@@ -140,16 +144,37 @@ class ExportPSDFolderService:
                         # [NEW] Формуем текст заново для PSD-размеров, чтобы получить переносы строк
                         self._typeset_bubble(local_bubble, style, document_dpi)
                         debug_bubbles.append(local_bubble)
-                        
+                        prepared_items.append((local_bubble, style))
+                    except Exception as e:
+                        _progress(f"  ✗ bubble ID={bubble.id}: {e}")
+
+                if prepared_items:
+                    shrink_stats = self._apply_fast_scratch_alt_shrink(
+                        conn,
+                        [item[0] for item in prepared_items],
+                        [item[1] for item in prepared_items],
+                        document_dpi,
+                        _progress,
+                    )
+                    if shrink_stats.get("processed", 0):
+                        _progress(
+                            "  scratch centering: "
+                            f"{shrink_stats.get('applied', 0)}/{shrink_stats.get('processed', 0)} applied, "
+                            f"{shrink_stats.get('fallback', 0)} fallback"
+                        )
+
+                # 5. Добавить текстовые слои для каждого бабла
+                for local_bubble, style in prepared_items:
+                    try:
                         script = jsx_gen.generate_text_layer_script(
                             local_bubble, style, document_dpi=document_dpi
                         )
                         conn.execute_jsx(script)
                         count += 1
                     except Exception as e:
-                        _progress(f"  ✗ bubble ID={bubble.id}: {e}")
+                        _progress(f"  ✗ bubble ID={local_bubble.id}: {e}")
 
-                # 4. Сохранить координаты в .txt файл, если debug-выписка включена в настройках
+                # 6. Сохранить координаты в .txt файл, если debug-выписка включена в настройках
                 if self._write_debug_txt:
                     txt_path = os.path.splitext(psd_path)[0] + ".txt"
                     try:
@@ -270,6 +295,374 @@ class ExportPSDFolderService:
         except Exception:
             return None
 
+    @staticmethod
+    def _compute_fast_alt_frame_y_h(
+        y: float,
+        h: float,
+        ink_h: float,
+        margin_px: float = 2.0,
+    ) -> Tuple[float, float]:
+        """Return Alt-drag-equivalent y/h, preserving center and never expanding."""
+        try:
+            y_f = float(y)
+            h_f = max(1.0, float(h))
+            ink_h_f = max(1.0, float(ink_h))
+            margin_f = max(0.0, float(margin_px))
+        except (TypeError, ValueError):
+            return float(y or 0.0), float(h or 1.0)
+
+        target_h = math.ceil(ink_h_f + margin_f)
+        if target_h >= h_f:
+            return y_f, h_f
+
+        center_y = y_f + h_f / 2.0
+        return center_y - target_h / 2.0, float(target_h)
+
+    def _apply_fast_scratch_alt_shrink(
+        self,
+        conn,
+        local_bubbles: List[BubbleData],
+        styles: List[Any],
+        document_dpi: float,
+        progress,
+    ) -> Dict[str, int]:
+        """Measure text in one lightweight scratch document and set final frame coords.
+
+        The method intentionally never touches baseline. It stores final y/h in
+        auto_centered_coords; JSXScriptGenerator then applies those frame values
+        directly without running the heavy Photoshop auto-centering block.
+        """
+        from application.services.text_form_service import centering_strategy_for_class
+
+        candidates: List[Tuple[BubbleData, Any, str]] = []
+        for bubble, style in zip(local_bubbles, styles):
+            strategy = centering_strategy_for_class(
+                getattr(bubble, "class_name", "speech"),
+                getattr(bubble, "text_content", ""),
+            )
+            if strategy == "detection_center" and getattr(bubble, "text_content", None):
+                candidates.append((bubble, style, strategy))
+            elif strategy == "fast_alt" and self._can_fast_alt_shrink(bubble, style):
+                candidates.append((bubble, style, strategy))
+
+        stats = {"processed": len(candidates), "applied": 0, "fallback": 0}
+        if not candidates:
+            return stats
+
+        jsx = self._build_fast_scratch_alt_shrink_jsx(candidates, document_dpi)
+        try:
+            raw_result = str(conn.execute_jsx(jsx) or "")
+        except Exception as exc:
+            stats["fallback"] = len(candidates)
+            if progress:
+                progress(f"  scratch centering skipped: {exc}")
+            return stats
+
+        by_id: Dict[int, Tuple[BubbleData, str]] = {int(b.id): (b, strategy) for b, _, strategy in candidates}
+        seen = 0
+        for line in raw_result.splitlines():
+            data = self._parse_jsx_row(line)
+            row_type = data.get("type") if data else None
+            if row_type not in ("fast_alt", "detection_center"):
+                continue
+            seen += 1
+            try:
+                bubble_id = int(data.get("id", "0"))
+                bubble_entry = by_id.get(bubble_id)
+                bubble = bubble_entry[0] if bubble_entry else None
+                valid = data.get("valid") == "1"
+                new_y = float(data.get("newY", "0") or 0)
+                new_h = float(data.get("newH", "0") or 0)
+            except (TypeError, ValueError):
+                stats["fallback"] += 1
+                continue
+
+            if row_type == "detection_center":
+                if bubble is not None and valid and new_h > 0:
+                    center_rel = 0.0
+                    try:
+                        center_rel = float(data.get("centerRel", "0") or 0)
+                    except (TypeError, ValueError):
+                        center_rel = 0.0
+                    bubble.auto_centered_coords = {
+                        "mode": "detection_center",
+                        "y": new_y,
+                        "h": new_h,
+                        "center_rel_px": center_rel,
+                    }
+                    stats["applied"] += 1
+                else:
+                    stats["fallback"] += 1
+                continue
+
+            try:
+                shrink = float(data.get("shrink", "0") or 0)
+            except (TypeError, ValueError):
+                shrink = 0.0
+            if bubble is not None and valid and shrink > 0.25 and new_h > 0:
+                bubble.auto_centered_coords = {
+                    "mode": "fast_alt_frame",
+                    "y": new_y,
+                    "h": new_h,
+                    "shrink_px": shrink,
+                }
+                stats["applied"] += 1
+            else:
+                stats["fallback"] += 1
+
+        missing = max(0, len(candidates) - seen)
+        stats["fallback"] += missing
+        return stats
+
+    @staticmethod
+    def _can_fast_alt_shrink(bubble: BubbleData, style: Any) -> bool:
+        from application.services.text_form_service import centering_strategy_for_class
+
+        if centering_strategy_for_class(
+            getattr(bubble, "class_name", "speech"),
+            getattr(bubble, "text_content", ""),
+        ) != "fast_alt":
+            return False
+        if not getattr(bubble, "text_content", None):
+            return False
+        if getattr(bubble, "auto_centered_coords", None):
+            return False
+        if getattr(bubble, "stroke_enabled", False) or getattr(bubble, "glow_enabled", False):
+            return False
+        if style is not None:
+            stroke = getattr(style, "stroke", None)
+            glow = getattr(style, "glow", None)
+            if bool(getattr(stroke, "enabled", False)) or bool(getattr(glow, "enabled", False)):
+                return False
+        return True
+
+    def _build_fast_scratch_alt_shrink_jsx(
+        self,
+        items: List[Tuple[BubbleData, Any, str]],
+        document_dpi: float,
+    ) -> str:
+        specs = []
+        max_w = 1.0
+        max_h = 1.0
+        max_right = 1.0
+        for bubble, style, strategy in items:
+            bubble_x = float(getattr(bubble, "x", 0.0) or 0.0)
+            bubble_w = float(getattr(bubble, "w", 1.0) or 1.0)
+            max_w = max(max_w, bubble_w)
+            max_h = max(max_h, float(getattr(bubble, "h", 1.0) or 1.0))
+            max_right = max(max_right, bubble_x + bubble_w)
+            specs.append(self._fast_alt_spec_js(bubble, style, strategy))
+
+        scratch_w = int(math.ceil(max(max_w + 96, max_right + 96)))
+        scratch_h = int(math.ceil(max_h + 96))
+        specs_js = ",\n".join(specs)
+        return f"""
+(function() {{
+    var originalRuler = app.preferences.rulerUnits;
+    var originalType = app.preferences.typeUnits;
+    var originalDoc = null;
+    try {{ if (app.documents.length > 0) originalDoc = app.activeDocument; }} catch(e0) {{}}
+    var scratch = null;
+    try {{
+        app.displayDialogs = DialogModes.NO;
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.preferences.typeUnits = TypeUnits.POINTS;
+
+        scratch = app.documents.add(
+            new UnitValue({scratch_w}, "px"),
+            new UnitValue({scratch_h}, "px"),
+            {float(document_dpi):.4f},
+            "MH_fast_alt_shrink_scratch",
+            NewDocumentMode.RGB,
+            DocumentFill.TRANSPARENT
+        );
+
+        var specs = [
+{specs_js}
+        ];
+        var rows = [];
+        var scratchY = 48.0;
+        var margin = 2.0;
+
+        function px(v) {{ return v.as("px"); }}
+        function boundsObj(bounds) {{
+            return {{ top: px(bounds[1]), bottom: px(bounds[3]) }};
+        }}
+        function measureRasterBounds(layer) {{
+            var dup = null;
+            try {{
+                dup = layer.duplicate();
+                dup.rasterize(RasterizeType.ENTIRELAYER);
+                return boundsObj(dup.bounds);
+            }} finally {{
+                try {{ if (dup) dup.remove(); }} catch(e) {{}}
+            }}
+        }}
+        function makeTextLayer(spec, y, h) {{
+            app.activeDocument = scratch;
+            var layer = scratch.artLayers.add();
+            layer.kind = LayerKind.TEXT;
+            layer.name = "measure_" + spec.id;
+            var ti = layer.textItem;
+            ti.kind = TextType.PARAGRAPHTEXT;
+            ti.position = [new UnitValue(spec.x, "px"), new UnitValue(y, "px")];
+            ti.width = new UnitValue(spec.w, "px");
+            ti.height = new UnitValue(h, "px");
+            ti.size = new UnitValue(spec.fontSize * (72.0 / scratch.resolution), "pt");
+            try {{ ti.font = spec.fontName; }} catch(e) {{}}
+            ti.contents = spec.text;
+            ti.justification = spec.justification;
+            if (spec.leading !== null && spec.leading > 0) {{
+                ti.autoLeading = false;
+                ti.leading = new UnitValue(spec.leading * (72.0 / scratch.resolution), "pt");
+            }} else {{
+                ti.autoLeading = true;
+            }}
+            if (spec.tracking !== 0) ti.tracking = spec.tracking;
+            ti.horizontalScale = spec.horizontalScale;
+            ti.verticalScale = spec.verticalScale;
+            ti.fauxBold = spec.fauxBold;
+            ti.fauxItalic = spec.fauxItalic;
+            var c = new SolidColor();
+            c.rgb.red = spec.color[0];
+            c.rgb.green = spec.color[1];
+            c.rgb.blue = spec.color[2];
+            ti.color = c;
+            return layer;
+        }}
+        for (var i = 0; i < specs.length; i++) {{
+            var spec = specs[i];
+            var layer = makeTextLayer(spec, scratchY, spec.h);
+            var b = measureRasterBounds(layer);
+            try {{ layer.remove(); }} catch(e) {{}}
+            if (spec.strategy == "detection_center") {{
+                var centerRel = ((b.top + b.bottom) / 2.0) - scratchY;
+                var localTop = scratchY + (spec.h / 2.0) - centerRel;
+                var centeredLayer = makeTextLayer(spec, localTop, spec.h);
+                var centeredBounds = measureRasterBounds(centeredLayer);
+                try {{ centeredLayer.remove(); }} catch(e) {{}}
+                centerRel = ((centeredBounds.top + centeredBounds.bottom) / 2.0) - localTop;
+                var centeredY = spec.y + (spec.h / 2.0) - centerRel;
+                rows.push([
+                    "type=detection_center",
+                    "id=" + spec.id,
+                    "newY=" + centeredY,
+                    "newH=" + spec.h,
+                    "centerRel=" + centerRel,
+                    "valid=" + (spec.h > 0 ? "1" : "0")
+                ].join("|"));
+                continue;
+            }}
+            var inkH = Math.max(1.0, b.bottom - b.top);
+            var newH = Math.min(spec.h, Math.ceil(inkH + margin));
+            var newY = spec.y + (spec.h - newH) / 2.0;
+            var shrink = spec.h - newH;
+            var valid = (newH > 0 && shrink >= 0);
+            rows.push([
+                "type=fast_alt",
+                "id=" + spec.id,
+                "newY=" + newY,
+                "newH=" + newH,
+                "inkH=" + inkH,
+                "shrink=" + shrink,
+                "valid=" + (valid ? "1" : "0")
+            ].join("|"));
+        }}
+        return rows.join("\\n");
+    }} catch(e) {{
+        return "type=fast_alt_error|message=" + e.message + "|line=" + e.line;
+    }} finally {{
+        try {{ if (scratch) scratch.close(SaveOptions.DONOTSAVECHANGES); }} catch(e) {{}}
+        try {{ if (originalDoc) app.activeDocument = originalDoc; }} catch(e2) {{}}
+        app.preferences.rulerUnits = originalRuler;
+        app.preferences.typeUnits = originalType;
+    }}
+}})();
+""".strip()
+
+    def _fast_alt_spec_js(self, bubble: BubbleData, style: Any, strategy: str = "fast_alt") -> str:
+        from utils.text_utils import TextUtils
+
+        raw_text = str(getattr(bubble, "text_content", "") or "")
+        if raw_text.startswith("*"):
+            raw_text = raw_text[1:].lstrip()
+        safe_text = TextUtils.sanitize_safe_text(raw_text or "...")
+        font_name = getattr(style, "font_name", None) if style is not None else None
+        if not font_name:
+            font_name = getattr(bubble, "font_family", None) or "ArialMT"
+        font_size = (
+            getattr(bubble, "computed_font_size", None)
+            or getattr(style, "font_size", None)
+            or 30.0
+        )
+        leading = getattr(bubble, "computed_leading", None)
+        if leading is None and style is not None:
+            style_leading = getattr(style, "leading", "auto")
+            if style_leading not in (None, "auto"):
+                try:
+                    leading = float(style_leading)
+                except (TypeError, ValueError):
+                    leading = None
+        color_hex = getattr(bubble, "text_color", None)
+        if (not color_hex or color_hex == "#000000") and style is not None:
+            color_hex = getattr(style, "color_hex", None)
+        rgb = ColorConverter.hex_to_rgb(color_hex or "#000000")
+        justification = getattr(style, "justification", "center") if style is not None else "center"
+        return (
+            "            {"
+            f'"id":{int(getattr(bubble, "id", 0))},'
+            f'"strategy":{self._jsx_string(str(strategy or "fast_alt"))},'
+            f'"x":{float(getattr(bubble, "x", 0.0)):.4f},'
+            f'"y":{float(getattr(bubble, "y", 0.0)):.4f},'
+            f'"w":{float(getattr(bubble, "w", 1.0)):.4f},'
+            f'"h":{float(getattr(bubble, "h", 1.0)):.4f},'
+            f'"text":{self._jsx_string(safe_text)},'
+            f'"fontName":{self._jsx_string(str(font_name))},'
+            f'"fontSize":{float(font_size):.4f},'
+            f'"leading":{"null" if leading is None else f"{float(leading):.4f}"},'
+            f'"justification":{self._justification_js(justification)},'
+            f'"tracking":{int(getattr(style, "tracking", 0) if style is not None else 0)},'
+            f'"horizontalScale":{int(getattr(style, "horizontal_scale", 100) if style is not None else 100)},'
+            f'"verticalScale":{int(getattr(style, "vertical_scale", 100) if style is not None else 100)},'
+            f'"fauxBold":{str(bool(getattr(style, "faux_bold", False) if style is not None else False)).lower()},'
+            f'"fauxItalic":{str(bool(getattr(style, "faux_italic", False) if style is not None else False)).lower()},'
+            f'"color":[{rgb[0]},{rgb[1]},{rgb[2]}]'
+            "}"
+        )
+
+    @staticmethod
+    def _jsx_string(value: str) -> str:
+        normalized = str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r")
+        escaped = (
+            normalized
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        return f'"{escaped}"'
+
+    @staticmethod
+    def _justification_js(value: str) -> str:
+        normalized = str(value or "center").lower()
+        mapping = {
+            "left": "Justification.LEFT",
+            "center": "Justification.CENTER",
+            "right": "Justification.RIGHT",
+            "justify": "Justification.CENTERJUSTIFIED",
+        }
+        return mapping.get(normalized, "Justification.CENTER")
+
+    @staticmethod
+    def _parse_jsx_row(row: str) -> Dict[str, str]:
+        parsed: Dict[str, str] = {}
+        for part in str(row or "").split("|"):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            parsed[key] = value
+        return parsed
+
     def _typeset_bubble(self, bubble: BubbleData, style: Any, dpi: float):
         """
         Выполнить пере-формовку текста для бабла перед экспортом.
@@ -285,7 +678,6 @@ class ExportPSDFolderService:
                 polygon_to_shapely,
             )
             from application.services.text_form_service import (
-                _apply_metric_centering_to_bubble,
                 _estimate_font_size,
                 _fit_text_to_bubble,
                 _resolve_font_path,
@@ -333,13 +725,17 @@ class ExportPSDFolderService:
                 bubble.computed_font_size = size
                 
                 # Применяем уточненную центровку (Tight Metric)
-                from application.services.text_form_service import _apply_metric_centering_to_bubble
-                from core.typesetting.shaper import AdvancedTextShaper
+                metric_center = None
+                try:
+                    from application.services.text_form_service import _apply_metric_centering_to_bubble as metric_center
+                except ImportError:
+                    metric_center = None
+                if metric_center is not None:
                 
                 # Создаем временный шейпер для получения точных метрик (Tight Bounds)
-                typeset_style = _text_style_to_typeset(style, font_path, size)
-                shaper = AdvancedTextShaper(font_path, typeset_style, dpi=dpi)
-                _apply_metric_centering_to_bubble(bubble, placed, size, dpi, shaper)
+                    typeset_style = _text_style_to_typeset(style, font_path, size)
+                    shaper = AdvancedTextShaper(font_path, typeset_style, dpi=dpi)
+                    metric_center(bubble, placed, size, dpi, shaper)
         except Exception as e:
             print(f"[Export] Typeset failed for bubble {bubble.id}: {e}")
 

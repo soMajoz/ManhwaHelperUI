@@ -6,200 +6,21 @@
   <component name="ChangeListManager">
     <list default="true" id="c419310d-f807-4db4-a2a4-97dbf3930a66" name="Changes" comment="-">
       <change beforePath="$PROJECT_DIR$/.cursor/debug.log" beforeDir="false" afterPath="$PROJECT_DIR$/.cursor/debug.log" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/vcs.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/canvas/commands.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/canvas/commands.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/canvas/enums.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/canvas/enums.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/canvas/items.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/canvas/items.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/canvas/view.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/canvas/view.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/downward_combo.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/downward_combo.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/redakt_connector_overlay.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/redakt_connector_overlay.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/redakt_panel_widget.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/redakt_panel_widget.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/status_bar_widget.py" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/components/toolbar_widget.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/toolbar_widget.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/components/top_controls_widget.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/components/top_controls_widget.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/dialogs/preset_editor_dialog.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/dialogs/preset_editor_dialog.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/dialogs/settings_dialog.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/dialogs/settings_dialog.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/dialogs_legacy.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/dialogs_legacy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/main_window.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/main_window_refactored.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/main_window_refactored.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/theme/animations.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/theme/animations.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/theme/photoshop_dark.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/theme/photoshop_dark.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/viewmodels/main_viewmodel.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/viewmodels/main_viewmodel.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/workers/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/workers/export_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/export_worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/workers/language_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/language_worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/workers/ocr_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/ocr_worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/UI/workers/redakt_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/redakt_worker.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/UI/workers/style_detection_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/UI/workers/style_detection_worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/analyze_psd_dataset.py" beforeDir="false" afterPath="$PROJECT_DIR$/analyze_psd_dataset.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/application/services/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/application/services/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/application/services/detection_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/application/services/detection_service.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/application/services/export_psd_folder_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/application/services/export_psd_folder_service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/application/services/export_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/application/services/export_service.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/application/services/text_form_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/application/services/text_form_service.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/config/app_settings.json" beforeDir="false" afterPath="$PROJECT_DIR$/config/app_settings.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/config/redakt_filters.json" beforeDir="false" afterPath="$PROJECT_DIR$/config/redakt_filters.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/interfaces/detector_interface.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/interfaces/detector_interface.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/interfaces/photoshop_interface.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/interfaces/photoshop_interface.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/typesetting/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/typesetting/bubble_shapes.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/bubble_shapes.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/typesetting/renderer.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/renderer.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/typesetting/shaper.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/shaper.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/core/typesetting/style.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/style.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_atom_metrics.py" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_center_text.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_center_text.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_redakt_vector.json" beforeDir="false" afterPath="$PROJECT_DIR$/debug_redakt_vector.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00001.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00001.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00002.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00002.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00003.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00003.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00004.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00004.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00005.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00005.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00006.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00006.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00007.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00007.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00008.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00008.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00009.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00009.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00010.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00010.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00011.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00011.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00012.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00012.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00013.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00013.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00014.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00014.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00015.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00015.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00016.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00016.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00017.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00017.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00018.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00018.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00019.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00019.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00020.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00020.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00021.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00021.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00022.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00022.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00023.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00023.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00024.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00024.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00025.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00025.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00026.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00026.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00027.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00027.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00028.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00028.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00029.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00029.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00030.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00030.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00031.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00031.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00032.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00032.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00033.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00033.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00034.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00034.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00035.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00035.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00036.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00036.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00037.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00037.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00038.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00038.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00039.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00039.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00040.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00040.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00041.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00041.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00042.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00042.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00043.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00043.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00044.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00044.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00045.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00045.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00046.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00046.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00047.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00047.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00048.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00048.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00049.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00049.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00050.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00050.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00051.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00051.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00052.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00052.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00053.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00053.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00054.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00054.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00055.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00055.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00056.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00056.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00057.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00057.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00058.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00058.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00059.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00059.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00060.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00060.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00061.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00061.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00062.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00062.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00063.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00063.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00064.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00064.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00065.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00065.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00066.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00066.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00067.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00067.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00068.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00068.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00069.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00069.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00070.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00070.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00071.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00071.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00072.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00072.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00073.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00073.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00074.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00074.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00075.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00075.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00076.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00076.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00077.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00077.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00078.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00078.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00079.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00079.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00080.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00080.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00081.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00081.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00082.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00082.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00083.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00083.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00084.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00084.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00085.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00085.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00086.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00086.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00087.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00087.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00088.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00088.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00089.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00089.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00090.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00090.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00091.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00091.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00092.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00092.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00093.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00093.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00094.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00094.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00095.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00095.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00096.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00096.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00097.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00097.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00098.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00098.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00099.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00099.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00100.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00100.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00101.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00101.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00102.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00102.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00103.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00103.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00104.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00104.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00105.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00105.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00106.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00106.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00107.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00107.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00108.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00108.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00109.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00109.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00110.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00110.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00111.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00111.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00112.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00112.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00113.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00113.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00114.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00114.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00115.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00115.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00116.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00116.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00117.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00117.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00118.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00118.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00119.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00119.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00120.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00120.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00121.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00121.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00122.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00122.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00123.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00123.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00124.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00124.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00125.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00125.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00126.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00126.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00127.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00127.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00128.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00128.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00129.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00129.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00130.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00130.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00131.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00131.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00132.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00132.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00133.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00133.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00134.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00134.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00135.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00135.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00136.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00136.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00137.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00137.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/debug_seg/seg_00138.png" beforeDir="false" afterPath="$PROJECT_DIR$/debug_seg/seg_00138.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/detection/yolo_detector_adapter.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/detection/yolo_detector_adapter.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/ocr/paddle_ocr_adapter.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/ocr/paddle_ocr_adapter.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/connection_manager.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/connection_manager.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/dpi_converter.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/dpi_converter.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/base_strategy.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/base_strategy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/glow_strategy.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/glow_strategy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/gradient_strategy.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/gradient_strategy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/stroke_strategy.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/stroke_strategy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/typography_strategy.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_strategies/typography_strategy.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/photoshop_client_adapter.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/photoshop_client_adapter.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/screenshot_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/screenshot_service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/inspect_psd_structure.py" beforeDir="false" afterPath="$PROJECT_DIR$/inspect_psd_structure.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/core/typesetting/layout.py" beforeDir="false" afterPath="$PROJECT_DIR$/core/typesetting/layout.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/infrastructure/photoshop/jsx_generator.py" beforeDir="false" afterPath="$PROJECT_DIR$/infrastructure/photoshop/jsx_generator.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/main_refactored_v2.py" beforeDir="false" afterPath="$PROJECT_DIR$/main_refactored_v2.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/perplexity-mcp-zerver" beforeDir="false" afterPath="$PROJECT_DIR$/perplexity-mcp-zerver" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/perplexity-mcp-zerver/bun.lock" beforeDir="false" afterPath="$PROJECT_DIR$/perplexity-mcp-zerver/bun.lock" afterDir="false" />
@@ -207,22 +28,11 @@
       <change beforePath="$PROJECT_DIR$/perplexity-mcp-zerver/src/server/config.ts" beforeDir="false" afterPath="$PROJECT_DIR$/perplexity-mcp-zerver/src/server/config.ts" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/perplexity-mcp-zerver/src/server/modules/SearchEngine.ts" beforeDir="false" afterPath="$PROJECT_DIR$/perplexity-mcp-zerver/src/server/modules/SearchEngine.ts" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/perplexity-mcp-zerver/src/utils/puppeteer.ts" beforeDir="false" afterPath="$PROJECT_DIR$/perplexity-mcp-zerver/src/utils/puppeteer.ts" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/reproduce_center_text.py" beforeDir="false" afterPath="$PROJECT_DIR$/reproduce_center_text.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/requirements.txt" beforeDir="false" afterPath="$PROJECT_DIR$/requirements.txt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/temp_analysis_inverted.jpg" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/temp_analysis_layer.jpg" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/temp_scan.png" beforeDir="false" afterPath="$PROJECT_DIR$/temp_scan.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/test_text_form.py" beforeDir="false" afterPath="$PROJECT_DIR$/test_text_form.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/test_export_formatting_unit.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/test_export_formatting_unit.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/unused/pororo" beforeDir="false" afterPath="$PROJECT_DIR$/unused/pororo" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/unused/pororo/setup.py" beforeDir="false" afterPath="$PROJECT_DIR$/unused/pororo/setup.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/dataset_utils.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/dataset_utils.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/detector.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/detector.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/ocr.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/ocr.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/ps_bridge.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/ps_bridge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/redakt_manager.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/redakt_manager.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/style_detection.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/style_detection.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/utils/types_struct.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/types_struct.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/utils/validation_engine.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/validation_engine.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/utils/yolo_style_detector.py" beforeDir="false" afterPath="$PROJECT_DIR$/utils/yolo_style_detector.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
@@ -296,7 +106,7 @@
     &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;codex/form-text-compare-tuning&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;master&quot;,
     &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
     &quot;last_opened_file_path&quot;: &quot;C:/Users/1/PycharmProjects/ManhwaHelperUI&quot;,
     &quot;settings.editor.selected.configurable&quot;: &quot;com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable&quot;

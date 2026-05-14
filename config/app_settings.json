@@ -1,6 +1,13 @@
 {
   "thought_color_priority": true,
   "filter_logos": true,
+  "mask_text_inset_percent": 0,
+  "mask_use_class_defaults": true,
+  "mask_speech_inset_percent": 8,
+  "mask_thought_inset_percent": 8,
+  "mask_screams_inset_percent": 5,
+  "mask_radio_inset_percent": 8,
+  "mask_square_inset_percent": 12,
   "redakt_erase_modifier": "Alt",
   "export_psd_debug_txt": true
 }

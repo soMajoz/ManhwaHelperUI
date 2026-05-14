@@ -54,7 +54,7 @@ from infrastructure.detection import YOLODetectorAdapter
 from infrastructure.ocr import OCRFactory
 
 # Application Services
-from application.services import DetectionService, OCRService, ExportService
+from application.services import DetectionService, OCRService, ExportService, BubbleMaskService
 
 # Repositories
 from core.repositories import InMemoryBubbleRepository
@@ -72,6 +72,14 @@ def setup_di_container() -> DIContainer:
     """
     container = DIContainer()
     
+    # 5.4 Bubble Mask Service
+    try:
+        bubble_mask_service = BubbleMaskService()
+        container.register_singleton(BubbleMaskService, bubble_mask_service)
+        print("[DI] Bubble Mask Service registered")
+    except Exception as e:
+        print(f"[DI] Bubble Mask Service failed: {e}")
+
     print("=" * 60)
     print("MANHWA HELPER - REFACTORED v2.0")
     print("Setting up Dependency Injection Container...")
