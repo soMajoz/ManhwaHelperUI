@@ -4,6 +4,8 @@ Unit тесты для Command Pattern
 """
 
 import pytest
+import sys
+import types
 from unittest.mock import Mock, MagicMock
 from PyQt6.QtCore import QPointF
 
@@ -18,6 +20,18 @@ from core.commands import (
 from utils.types_struct import BubbleData
 
 
+@pytest.fixture(autouse=True)
+def fake_bubble_item(monkeypatch):
+    class FakeBubbleItem:
+        def __init__(self, bubble_data, view=None):
+            self.data = bubble_data
+            self.bubble_data = bubble_data
+            self.view = view
+
+    fake_module = types.SimpleNamespace(BubbleItem=FakeBubbleItem)
+    monkeypatch.setitem(sys.modules, "UI.canvas.items", fake_module)
+
+
 class TestCreateBubbleCommand:
     """Тесты для CreateBubbleCommand"""
     
@@ -29,7 +43,7 @@ class TestCreateBubbleCommand:
         
         bubble_data = BubbleData(
             id=1, class_id=0, class_name="text",
-            x=100, y=100, width=200, height=50, confidence=0.9
+            x=100, y=100, w=200, h=50, confidence=0.9
         )
         
         command = CreateBubbleCommand(canvas, bubble_data)
@@ -50,7 +64,7 @@ class TestCreateBubbleCommand:
         
         bubble_data = BubbleData(
             id=1, class_id=0, class_name="text",
-            x=100, y=100, width=200, height=50, confidence=0.9
+            x=100, y=100, w=200, h=50, confidence=0.9
         )
         
         command = CreateBubbleCommand(canvas, bubble_data)
@@ -236,7 +250,7 @@ class TestBatchBubbleCommand:
         for i in range(3):
             bubble_data = BubbleData(
                 id=i, class_id=0, class_name="text",
-                x=100*i, y=100, width=200, height=50, confidence=0.9
+                x=100*i, y=100, w=200, h=50, confidence=0.9
             )
             batch.add_command(CreateBubbleCommand(canvas, bubble_data))
         
@@ -258,7 +272,7 @@ class TestBatchBubbleCommand:
         for i in range(3):
             bubble_data = BubbleData(
                 id=i, class_id=0, class_name="text",
-                x=100*i, y=100, width=200, height=50, confidence=0.9
+                x=100*i, y=100, w=200, h=50, confidence=0.9
             )
             batch.add_command(CreateBubbleCommand(canvas, bubble_data))
         
@@ -281,7 +295,7 @@ class TestBatchBubbleCommand:
         # Add command
         bubble_data = BubbleData(
             id=1, class_id=0, class_name="text",
-            x=100, y=100, width=200, height=50, confidence=0.9
+            x=100, y=100, w=200, h=50, confidence=0.9
         )
         batch.add_command(CreateBubbleCommand(canvas, bubble_data))
         

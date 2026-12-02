@@ -1,0 +1,33 @@
+{
+  "schema": "cooltype-offline-exact-line-context-calibration-request-v1",
+  "request_key": "0ad0cc457965e0476b675a298e3107f7fb94852b65c69085da3a00b418ee6a42",
+  "spec": {
+    "font_identity": {
+      "path": "C:\\Users\\gagar\\AppData\\Local\\Microsoft\\Windows\\Fonts\\arial.ttf",
+      "face_index": 0,
+      "postscript_name": "ArialMT",
+      "sha256": "c9b76220a5be42ead4733611e417cd65c5fd8aeaa33eb56576ac378a37d130a1",
+      "units_per_em": 2048
+    },
+    "anti_alias": "smooth",
+    "font_size_pt": 20,
+    "dpi": 72,
+    "text": "A\\nB",
+    "canvas_width": 80,
+    "canvas_height": 80,
+    "x": 20,
+    "y": 20.2,
+    "text_width": 40,
+    "text_height": 40,
+    "leading": 24,
+    "justification": "left",
+    "stroke_px": 0.0,
+    "phase_count": 2
+  },
+  "runtime_policy": "unknown_exact_line_is_queue_offline_calibration; Photoshop_prohibited_at_runtime; unpromoted_line_is_error",
+  "required_evidence": [
+    "complete_checksum_bound_all_phase_line_atlas",
+    "independent_line_phase_exact_alpha_match",
+    "truly_fresh_fifteen_phase_line_holdout_exact_alpha"
+  ]
+}

@@ -57,18 +57,22 @@ def save_training_crop(original_image_path, center_x, center_y, output_root="dat
 
     # Имя файла: timestamp + координаты
     timestamp = datetime.now().strftime("%H-%M-%S")
-    filename = f"crop_{timestamp}_x{int(center_x)}_y{int(center_y)}.jpg"
+    filename = f"crop_{timestamp}_x{int(center_x)}_y{int(center_y)}.png"
     full_path = os.path.join(save_dir, filename)
 
     # Сохраняем
     # Используем imencode для русских путей
-    is_success, buffer = cv2.imencode(".jpg", canvas)
+    is_success, buffer = cv2.imencode(
+        ".png",
+        canvas,
+        [cv2.IMWRITE_PNG_COMPRESSION, 0],
+    )
     if is_success:
         with open(full_path, "wb") as f:
             f.write(buffer)
 
         # БОНУС: Создаем пустой txt файл для разметки (LabelImg style)
-        txt_path = full_path.replace(".jpg", ".txt")
+        txt_path = full_path.replace(".png", ".txt")
         open(txt_path, 'a').close()
 
         return full_path

@@ -58,7 +58,7 @@ class MockPhotoshopBridge:
     
     # === TEXT LAYER CREATION ===
     
-    def create_text_layer(self, bubble: BubbleData) -> None:
+    def create_text_layer(self, bubble: BubbleData, style=None) -> None:
         """Mock создание текстового слоя"""
         if not self._is_connected:
             raise Exception("Not connected")

@@ -75,6 +75,88 @@ def test_run_form_uses_text_safe_polygon_when_available(monkeypatch):
     assert bubble.text_content == "hello\rworld"
 
 
+def test_run_form_rejects_known_exact_mask_that_leaves_its_frame(monkeypatch):
+    bubble = BubbleData(
+        id=9, class_id=0, class_name="speech", x=0, y=0, w=100, h=50, text_content="hello"
+    )
+
+    monkeypatch.setattr(text_form_service, "_resolve_font_path", lambda _name: "fake.ttf")
+    monkeypatch.setattr(
+        text_form_service,
+        "_fit_text_to_bubble",
+        lambda **_kwargs: (22.0, 1, True, [
+            SimpleNamespace(baseline_y=12.0, start_x=5.0, line_width_px=40.0, atoms=[1])
+        ], "hello"),
+    )
+    from application.services.export_psd_folder_service import ExportPSDFolderService
+    monkeypatch.setattr(ExportPSDFolderService, "_build_exact_collision_spec", staticmethod(lambda *_args: object()))
+
+    class _CollisionService:
+        def route_and_validate_safe_polygon(self, spec, polygon, *, origin_x, origin_y):
+            assert spec is not None
+            assert list(polygon)
+            assert (origin_x, origin_y) == (0.0, 0.0)
+            return {"action": "use_exact_text_mask", "validated": False, "outside_pixels": 4}
+
+    processed, debug_lines = text_form_service.run_form_for_bubbles(
+        [bubble], _FakePresetManager(), "Default", dpi=72.0,
+        document_size=(100, 50), exact_collision_service=_CollisionService(),
+    )
+
+    assert processed == 0
+    assert bubble.form_success is False
+    assert bubble.auto_centered_coords is None
+    assert any("OUTSIDE_SAFE_MASK" in line for line in debug_lines)
+
+
+def test_run_form_fails_closed_when_exact_validation_raises(monkeypatch):
+    bubble = BubbleData(
+        id=10, class_id=0, class_name="speech", x=0, y=0, w=100, h=50, text_content="hello"
+    )
+    monkeypatch.setattr(text_form_service, "_resolve_font_path", lambda _name: "fake.ttf")
+    monkeypatch.setattr(
+        text_form_service,
+        "_fit_text_to_bubble",
+        lambda **_kwargs: (22.0, 1, True, [
+            SimpleNamespace(baseline_y=12.0, start_x=5.0, line_width_px=40.0, atoms=[1])
+        ], "hello"),
+    )
+    from application.services.export_psd_folder_service import ExportPSDFolderService
+    monkeypatch.setattr(ExportPSDFolderService, "_build_exact_collision_spec", staticmethod(lambda *_args: object()))
+
+    class _BrokenCollisionService:
+        def route_and_validate_safe_polygon(self, *_args, **_kwargs):
+            raise RuntimeError("broken exact runtime")
+
+    processed, debug_lines = text_form_service.run_form_for_bubbles(
+        [bubble], _FakePresetManager(), "Default", dpi=72.0,
+        document_size=(100, 50), exact_collision_service=_BrokenCollisionService(),
+    )
+    assert processed == 0
+    assert bubble.form_success is False and bubble.auto_centered_coords is None
+    assert any("UNAVAILABLE" in line for line in debug_lines)
+
+
+def test_metric_detection_fallback_centers_ellipsis_without_a_profile():
+    bubble = BubbleData(
+        id=11, class_id=0, class_name="speech", x=10, y=100, w=120, h=200, text_content="..."
+    )
+    line = SimpleNamespace(
+        baseline_y=60.0,
+        atoms=[SimpleNamespace(is_space=False, vertical_extents=(20.0, -5.0))],
+    )
+
+    applied = text_form_service._apply_metric_centering_to_bubble(
+        bubble, [line], font_size=24.0, dpi=72.0
+    )
+
+    assert applied is True
+    assert bubble.auto_centered_coords == {
+        "mode": "detection_center", "y": 187.5, "h": 200.0,
+        "collision_source": "metric_detection_fallback",
+    }
+
+
 def test_flatten_text_for_forming_removes_manual_breaks_and_rejoins_soft_hyphen():
     text = "Какая \r\nнапрас-\r\nная \r\nтрата моего \r\nнаследия!"
     assert text_form_service._flatten_text_for_forming(text) == "Какая напрасная трата моего наследия!"
@@ -128,6 +210,101 @@ def test_fit_text_to_bubble_prefers_non_tiny_candidate_when_ml_picks_6pt(monkeyp
     assert lines == 2
     assert size == 22.0
     assert formatted == "normal\rtext"
+
+
+def test_fit_text_to_bubble_calibrates_high_ppi_ml_choice_toward_manual_reference(monkeypatch):
+    poly = Polygon([(0.0, 0.0), (1105.0, 0.0), (1105.0, 849.0), (0.0, 849.0)])
+    style = SimpleNamespace(font_name="Arial", font_size=24)
+
+    ml_small = {
+        "rank": (1.0, 0.0, 1108.5, -11.58),
+        "font_size": 11.58,
+        "lines_count": 3,
+        "placed_lines": [SimpleNamespace(line_width_px=520.0, baseline_y=10.0, atoms=[1])],
+        "formatted_text": "Не ты ли говорил,\rчто способен выдержать\rсияние солнца?",
+        "features": {},
+    }
+    large_valid = {
+        "rank": (0.45, 0.05, 5578.7, -22.75),
+        "font_size": 22.75,
+        "lines_count": 5,
+        "placed_lines": [SimpleNamespace(line_width_px=760.0, baseline_y=10.0, atoms=[1])],
+        "formatted_text": "Не ты ли\rговорил, что\rспособен вы-\rдержать сия-\rние солнца?",
+        "features": {},
+    }
+
+    monkeypatch.setattr(text_form_service, "_estimate_font_size", lambda *args, **kwargs: 60.0)
+    monkeypatch.setattr(text_form_service, "_preferred_line_count_for_layout", lambda *args, **kwargs: 4)
+    monkeypatch.setattr(text_form_service, "_collect_layout_candidates", lambda *args, **kwargs: [ml_small, large_valid])
+    monkeypatch.setattr(text_form_service, "_select_candidate_with_ml", lambda *args, **kwargs: ml_small)
+
+    size, lines, success, _, formatted = text_form_service._fit_text_to_bubble(
+        text="Не ты ли говорил, что способен выдержать сияние солнца?",
+        poly=poly,
+        style=style,
+        font_path="fake.ttf",
+        dpi=350.0,
+        min_font_size=6.0,
+        max_font_size=70.0,
+        shape_class="speech",
+        document_size=(2300, 30000),
+    )
+
+    assert success is True
+    assert 14.0 <= size <= 16.0
+    assert lines == 3
+    assert formatted == ml_small["formatted_text"]
+
+
+def test_fit_text_to_bubble_keeps_small_high_ppi_documents_on_default_selector(monkeypatch):
+    poly = Polygon([(0.0, 0.0), (1105.0, 0.0), (1105.0, 849.0), (0.0, 849.0)])
+    style = SimpleNamespace(font_name="Arial", font_size=24)
+
+    ml_small = {
+        "rank": (1.0, 0.0, 1108.5, -11.58),
+        "font_size": 11.58,
+        "lines_count": 3,
+        "placed_lines": [SimpleNamespace(line_width_px=520.0, baseline_y=10.0, atoms=[1])],
+        "formatted_text": "Не ты ли говорил,\rчто способен выдержать\rсияние солнца?",
+        "features": {},
+    }
+    large_valid = {
+        "rank": (0.45, 0.05, 5578.7, -22.75),
+        "font_size": 22.75,
+        "lines_count": 5,
+        "placed_lines": [SimpleNamespace(line_width_px=760.0, baseline_y=10.0, atoms=[1])],
+        "formatted_text": "Не ты ли\rговорил, что\rспособен вы-\rдержать сия-\rние солнца?",
+        "features": {},
+    }
+
+    monkeypatch.setattr(text_form_service, "_estimate_font_size", lambda *args, **kwargs: 60.0)
+    monkeypatch.setattr(text_form_service, "_preferred_line_count_for_layout", lambda *args, **kwargs: 4)
+    monkeypatch.setattr(text_form_service, "_collect_layout_candidates", lambda *args, **kwargs: [ml_small, large_valid])
+    monkeypatch.setattr(text_form_service, "_select_candidate_with_ml", lambda *args, **kwargs: ml_small)
+
+    size, lines, success, _, formatted = text_form_service._fit_text_to_bubble(
+        text="Не ты ли говорил, что способен выдержать сияние солнца?",
+        poly=poly,
+        style=style,
+        font_path="fake.ttf",
+        dpi=350.0,
+        min_font_size=6.0,
+        max_font_size=70.0,
+        shape_class="speech",
+        document_size=(1200, 1800),
+    )
+
+    assert success is True
+    assert size == 12.0
+    assert lines == 3
+    assert formatted == ml_small["formatted_text"]
+
+
+def test_large_document_font_selector_is_based_on_scan_width_not_chapter_height():
+    assert text_form_service._uses_large_document_font_selector((720, 25000)) is False
+    assert text_form_service._uses_large_document_font_selector((1200, 30000)) is False
+    assert text_form_service._uses_large_document_font_selector((2300, 9000)) is True
+    assert text_form_service._uses_large_document_font_selector((2300, 30000)) is True
 
 
 def test_optical_center_y_from_polygon_prefers_main_body_over_bbox_center():

@@ -14,6 +14,7 @@ from .language_worker import LanguageChangeWorker
 from .style_detection_worker import StyleDetectionWorker
 from .bubble_mask_worker import BubbleMaskWorker
 from .psd_folder_worker import PSDFolderWorker, ExportPSDFolderWorker
+from .collision_calibration_worker import CollisionCalibrationWorker
 
 __all__ = [
     'DetectionWorker',
@@ -28,4 +29,5 @@ __all__ = [
     'BubbleMaskWorker',
     'PSDFolderWorker',
     'ExportPSDFolderWorker',
+    'CollisionCalibrationWorker',
 ]

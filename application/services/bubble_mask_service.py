@@ -39,9 +39,10 @@ class BubbleMaskService:
         image_path: Optional[str],
         bubbles: List[Any],
         settings: Any,
+        tile_manager: Any = None,
     ) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
-        image_bgr = self.load_image_bgr(image_path)
+        image_bgr = None if tile_manager is not None else self.load_image_bgr(image_path)
         for bubble in bubbles or []:
             results.append(
                 self._build_single_mask(
@@ -49,6 +50,7 @@ class BubbleMaskService:
                     bubble=bubble,
                     settings=settings,
                     image_bgr=image_bgr,
+                    tile_manager=tile_manager,
                 )
             )
         return results
@@ -74,12 +76,14 @@ class BubbleMaskService:
         bubble: Any,
         settings: Any,
         image_bgr: Optional[np.ndarray] = None,
+        tile_manager: Any = None,
     ) -> Dict[str, Any]:
         return self._build_single_mask(
             image_path=image_path,
             bubble=bubble,
             settings=settings,
             image_bgr=image_bgr,
+            tile_manager=tile_manager,
         )
 
     def apply_result_to_bubble(self, bubble: Any, result: Dict[str, Any]) -> None:
@@ -110,6 +114,7 @@ class BubbleMaskService:
         bubble: Any,
         settings: Any,
         image_bgr: Optional[np.ndarray] = None,
+        tile_manager: Any = None,
     ) -> Dict[str, Any]:
         class_name = (getattr(bubble, "class_name", "") or "").strip().lower()
         x = float(getattr(bubble, "x", 0.0))
@@ -129,6 +134,7 @@ class BubbleMaskService:
             bubble=bubble,
             settings=settings,
             image_bgr=image_bgr,
+            tile_manager=tile_manager,
         )
         if sam_result is not None:
             return sam_result
@@ -191,35 +197,51 @@ class BubbleMaskService:
         bubble: Any,
         settings: Any,
         image_bgr: Optional[np.ndarray] = None,
+        tile_manager: Any = None,
     ) -> Optional[Dict[str, Any]]:
-        if image_bgr is None and (not image_path or not os.path.exists(image_path)):
+        if image_bgr is None and tile_manager is None and (not image_path or not os.path.exists(image_path)):
             return None
 
         if not self._ensure_sam():
             return None
 
         try:
-            if image_bgr is None:
-                image_bgr = self.load_image_bgr(image_path)
-            if image_bgr is None:
-                return None
-
             x = float(getattr(bubble, "x", 0.0))
             y = float(getattr(bubble, "y", 0.0))
             w = max(1.0, float(getattr(bubble, "w", 1.0)))
             h = max(1.0, float(getattr(bubble, "h", 1.0)))
             class_name = (getattr(bubble, "class_name", "") or "").strip().lower()
 
-            x1, y1, x2, y2 = self._expand_roi(
-                x=x,
-                y=y,
-                w=w,
-                h=h,
-                image_w=image_bgr.shape[1],
-                image_h=image_bgr.shape[0],
-                margin_ratio=0.18 if class_name == "thought" else 0.12,
-            )
-            crop_bgr = image_bgr[y1:y2, x1:x2]
+            if tile_manager is not None:
+                x1, y1, x2, y2 = self._expand_roi(
+                    x=x,
+                    y=y,
+                    w=w,
+                    h=h,
+                    image_w=int(tile_manager.width),
+                    image_h=int(tile_manager.height),
+                    margin_ratio=0.18 if class_name == "thought" else 0.12,
+                )
+                crop_rgb = tile_manager.read_crop((x1, y1, x2 - x1, y2 - y1))
+                if crop_rgb.size == 0:
+                    return None
+                crop_bgr = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2BGR)
+            else:
+                if image_bgr is None:
+                    image_bgr = self.load_image_bgr(image_path)
+                if image_bgr is None:
+                    return None
+                x1, y1, x2, y2 = self._expand_roi(
+                    x=x,
+                    y=y,
+                    w=w,
+                    h=h,
+                    image_w=image_bgr.shape[1],
+                    image_h=image_bgr.shape[0],
+                    margin_ratio=0.18 if class_name == "thought" else 0.12,
+                )
+                crop_bgr = image_bgr[y1:y2, x1:x2]
+
             if crop_bgr.size == 0:
                 return None
 

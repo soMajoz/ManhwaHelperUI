@@ -49,11 +49,19 @@ except ImportError:
     YOLO = None
 
 from .merger import CharacterMerger
-from .refiner import PaddleRefiner, ManhwaTextRefiner, AlgorithmicRefiner
+from .refiner import (
+    PaddleRefiner,
+    ManhwaTextRefiner,
+    AlgorithmicRefiner,
+    SemanticTextRefiner,
+)
 
 # Константы путей к моделям
 DEFAULT_BUBBLE_MODEL = r"manhwa_models/manhwa_detect_v4_medium.pt"
-DEFAULT_SEGMENT_MODEL = r"manhwa_models/manhwa_segment_v1_large.pt"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SEGMENT_MODEL = str(
+    PROJECT_ROOT / "manhwa_models" / "manhwa_segment_v1_large.pt"
+)
 
 class YoloTextDetector:
     """
@@ -62,7 +70,7 @@ class YoloTextDetector:
     1. Детекция баблов (YOLOv8 + SAHI для больших изображений)
     2. Сегментация букв в баблах (YOLOv8-seg)
     3. Объединение букв в слова/строки (CharacterMerger)
-    4. Рефайнмент масок (PaddleRefiner / ManhwaTextRefiner / AlgorithmicRefiner)
+    4. Рефайнмент масок (SemanticTextRefiner by default; legacy refiners remain optional)
     """
 
     def __init__(self, 
@@ -70,7 +78,7 @@ class YoloTextDetector:
                  segment_model_path: str = DEFAULT_SEGMENT_MODEL,
                  use_gpu: bool = True,
                  use_refinement: bool = True,
-                 refiner_type: str = 'paddle',  # 'paddle', 'manhwa', 'algo'
+                 refiner_type: str = 'semantic',  # 'semantic', 'paddle', 'manhwa', 'algo'
                  refiner_params: Dict = None):
         """
         Args:
@@ -78,7 +86,7 @@ class YoloTextDetector:
             segment_model_path: Путь к модели сегментации букв
             use_gpu: Использовать GPU
             use_refinement: Включить рефайнмент масок
-            refiner_type: Тип рефайнера ('paddle', 'manhwa', 'algo')
+            refiner_type: Тип рефайнера ('semantic', 'paddle', 'manhwa', 'algo')
             refiner_params: Параметры для рефайнера
         """
         self.use_gpu = use_gpu
@@ -105,7 +113,13 @@ class YoloTextDetector:
         self.refiner = None
         if use_refinement:
             params = refiner_params or {}
-            if refiner_type == 'paddle':
+            if refiner_type == 'semantic':
+                print("[YoloTextDetector] Initializing SemanticTextRefiner...")
+                self.refiner = SemanticTextRefiner(**params)
+                if not self.refiner.is_available:
+                    print("[YoloTextDetector] SemanticTextRefiner unavailable")
+                    self.refiner = None
+            elif refiner_type == 'paddle':
                 print("[YoloTextDetector] Initializing PaddleRefiner...")
                 self.refiner = PaddleRefiner(use_gpu=use_gpu, **params)
                 if self.refiner.ocr is None:
@@ -236,7 +250,9 @@ class YoloTextDetector:
                 try:
                     # Разные рефайнеры имеют немного разный API
                     # Унифицируем вызов
-                    if isinstance(self.refiner, PaddleRefiner):
+                    if isinstance(self.refiner, SemanticTextRefiner):
+                        refined_mask = self.refiner.refine_detection(img, word_bbox, yolo_mask=word_mask)
+                    elif isinstance(self.refiner, PaddleRefiner):
                         refined_mask = self.refiner.refine_detection(img, word_bbox, yolo_mask=word_mask)
                     elif isinstance(self.refiner, ManhwaTextRefiner):
                         refined_mask = self.refiner.refine_detection(img, word_bbox, yolo_mask=word_mask)

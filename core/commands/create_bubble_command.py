@@ -40,7 +40,7 @@ class CreateBubbleCommand(BaseBubbleCommand):
         from UI.canvas.items import BubbleItem
         
         # Создать графический элемент
-        self.bubble_item = BubbleItem(self.bubble_data)
+        self.bubble_item = BubbleItem(self.bubble_data, self.canvas)
         
         # Добавить на сцену
         self.canvas.scene.addItem(self.bubble_item)

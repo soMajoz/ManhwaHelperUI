@@ -6,6 +6,21 @@ import torch
 from torch import nn
 
 
+def compose_hierarchical_logits(
+    foreground_margin: torch.Tensor,
+    conditional_logits: torch.Tensor,
+) -> torch.Tensor:
+    """Compose five-class logits with an exact foreground-margin contract."""
+    if foreground_margin.ndim != 4 or foreground_margin.shape[1] != 1:
+        raise ValueError("foreground_margin must have shape [B, 1, H, W]")
+    if conditional_logits.ndim != 4 or conditional_logits.shape[0] != foreground_margin.shape[0]:
+        raise ValueError("conditional_logits must have shape [B, C, H, W]")
+    if conditional_logits.shape[-2:] != foreground_margin.shape[-2:]:
+        raise ValueError("foreground and conditional logits must share spatial shape")
+    normalized = conditional_logits - conditional_logits.amax(dim=1, keepdim=True)
+    return torch.cat((torch.zeros_like(foreground_margin), foreground_margin + normalized), dim=1)
+
+
 class ConvNormAct(nn.Sequential):
     def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__(
@@ -192,6 +207,91 @@ class ConvNeXtTinyForegroundGate(nn.Module):
         detail = self.detail(gate_input)
         decoded = nn.functional.interpolate(decoded, size=detail.shape[-2:], mode="bilinear", align_corners=False)
         return self.head(self.fusion(torch.cat((decoded, detail), dim=1)))
+
+
+class HierarchicalConvNeXtEffects(nn.Module):
+    """One coherent multiscale segmenter with an exact binary margin head."""
+
+    def __init__(
+        self,
+        num_classes: int = 5,
+        *,
+        fpn_width: int = 96,
+        detail_width: int = 32,
+        pretrained: bool = False,
+    ) -> None:
+        super().__init__()
+        if num_classes < 3:
+            raise ValueError("Hierarchical segmentation requires at least two foreground classes")
+        from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
+
+        weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
+        self.encoder = convnext_tiny(weights=weights).features
+        self.lateral0 = nn.Conv2d(96, fpn_width, kernel_size=1)
+        self.lateral1 = nn.Conv2d(192, fpn_width, kernel_size=1)
+        self.lateral2 = nn.Conv2d(384, fpn_width, kernel_size=1)
+        self.lateral3 = nn.Conv2d(768, fpn_width, kernel_size=1)
+        self.fpn_out = nn.Sequential(
+            ConvNormAct(fpn_width, fpn_width),
+            nn.Conv2d(fpn_width, detail_width, kernel_size=1, bias=False),
+        )
+        self.detail = ConvNormAct(3, detail_width)
+        self.fusion = ConvNormAct(detail_width * 2, detail_width)
+        self.foreground_head = nn.Conv2d(detail_width, 1, kernel_size=1)
+        self.conditional_head = nn.Conv2d(detail_width, num_classes - 1, kernel_size=1)
+        self.config = {
+            "architecture": "hierarchical_convnext_fpn",
+            "num_classes": num_classes,
+            "fpn_width": fpn_width,
+            "detail_width": detail_width,
+        }
+        self.register_buffer(
+            "imagenet_mean",
+            torch.tensor((0.485, 0.456, 0.406))[None, :, None, None],
+            persistent=False,
+        )
+        self.register_buffer(
+            "imagenet_std",
+            torch.tensor((0.229, 0.224, 0.225))[None, :, None, None],
+            persistent=False,
+        )
+
+    @staticmethod
+    def _add_upsampled(lateral: torch.Tensor, top_down: torch.Tensor) -> torch.Tensor:
+        return lateral + nn.functional.interpolate(
+            top_down,
+            size=lateral.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        image = (x + 1.0) * 0.5
+        image = image[:, (2, 1, 0)]  # application BGR -> pretrained RGB
+        image = (image - self.imagenet_mean) / self.imagenet_std
+
+        s0 = self.encoder[1](self.encoder[0](image))
+        s1 = self.encoder[3](self.encoder[2](s0))
+        s2 = self.encoder[5](self.encoder[4](s1))
+        s3 = self.encoder[7](self.encoder[6](s2))
+
+        pyramid = self.lateral3(s3)
+        pyramid = self._add_upsampled(self.lateral2(s2), pyramid)
+        pyramid = self._add_upsampled(self.lateral1(s1), pyramid)
+        pyramid = self._add_upsampled(self.lateral0(s0), pyramid)
+        pyramid = self.fpn_out(pyramid)
+        pyramid = nn.functional.interpolate(
+            pyramid,
+            size=x.shape[-2:],
+            mode="bilinear",
+            align_corners=False,
+        )
+        detail = self.detail(x)
+        features = self.fusion(torch.cat((pyramid, detail), dim=1))
+        return compose_hierarchical_logits(
+            self.foreground_head(features),
+            self.conditional_head(features),
+        )
 
 
 class ResidualRefinedEffectsUNet(nn.Module):
@@ -401,6 +501,13 @@ def build_text_effects_model(config: dict, *, pretrained: bool = False) -> nn.Mo
         )
     if architecture == "resnet34_unet":
         return ResNet34EffectsUNet(num_classes=int(config.get("num_classes", 5)), pretrained=pretrained)
+    if architecture == "hierarchical_convnext_fpn":
+        return HierarchicalConvNeXtEffects(
+            num_classes=int(config.get("num_classes", 5)),
+            fpn_width=int(config.get("fpn_width", 96)),
+            detail_width=int(config.get("detail_width", 32)),
+            pretrained=pretrained,
+        )
     if architecture == "residual_refined_unet":
         return ResidualRefinedEffectsUNet(
             num_classes=int(config.get("num_classes", 5)),

@@ -15,12 +15,13 @@ class BubbleMaskWorker(QThread):
     error = pyqtSignal(str)
     progress = pyqtSignal(int, int, str)  # current, total, message
 
-    def __init__(self, service, image_path: str, bubbles: list, settings):
+    def __init__(self, service, image_path: str, bubbles: list, settings, tile_manager=None):
         super().__init__()
         self.service = service
         self.image_path = image_path
         self.bubbles = [self._snapshot_bubble(bubble) for bubble in (bubbles or [])]
         self.settings = settings
+        self.tile_manager = tile_manager
 
     @staticmethod
     def _snapshot_bubble(bubble):
@@ -41,9 +42,12 @@ class BubbleMaskWorker(QThread):
             self.progress.emit(0, total, "Preparing image for bubble masks...")
             print(f"[BubbleMaskWorker] Starting mask build for {total} bubble(s)")
 
-            image_bgr = self.service.load_image_bgr(self.image_path)
+            image_bgr = None if self.tile_manager is not None else self.service.load_image_bgr(self.image_path)
             if image_bgr is None:
-                print("[BubbleMaskWorker] Image decode unavailable, service will use fallbacks where needed")
+                if self.tile_manager is not None:
+                    print("[BubbleMaskWorker] Using tiled ROI reads for mask build")
+                else:
+                    print("[BubbleMaskWorker] Image decode unavailable, service will use fallbacks where needed")
             else:
                 print("[BubbleMaskWorker] Image decoded successfully")
 
@@ -56,6 +60,7 @@ class BubbleMaskWorker(QThread):
                     bubble=bubble,
                     settings=self.settings,
                     image_bgr=image_bgr,
+                    tile_manager=self.tile_manager,
                 )
                 results.append(result)
                 status = result.get("status", "unknown")

@@ -772,7 +772,7 @@ class MainWindow(QMainWindow):
 
     def start_style_detection(self):
         """
-        АНАЛИЗ СТИЛЕЙ (YOLO-seg) — запуск в фоне, UI не блокируется.
+        АНАЛИЗ СТИЛЕЙ — семантическая модель с YOLO/CV fallback.
         """
         if not self.canvas.current_bubbles:
             QMessageBox.information(self, "Info", "No bubbles to analyze")
@@ -784,8 +784,8 @@ class MainWindow(QMainWindow):
             return
 
         self.btn_styles.setEnabled(False)
-        self.statusBar().showMessage("Analyzing styles (YOLO-seg)...")
-        print("[DEBUG] Starting YOLO-seg Style Detection (background)...\n")
+        self.statusBar().showMessage("Analyzing text and effect styles...")
+        print("[DEBUG] Starting semantic Style Detection (background)...\n")
 
         self._style_worker = StyleDetectionWorker(
             img_path,
@@ -803,7 +803,12 @@ class MainWindow(QMainWindow):
     def _on_style_finished(self, analyzed_count: int):
         self.style_detection_executed = True
         self.btn_styles.setEnabled(True)
-        self.statusBar().showMessage(f"Style Detection: {analyzed_count} bubbles done", 5000)
+        backend = getattr(self._style_worker, "detector_backend", "unknown")
+        warning = getattr(self._style_worker, "detector_warning", "")
+        message = f"Style Detection: {analyzed_count} bubbles done ({backend})"
+        if warning:
+            message += f"; {warning}"
+        self.statusBar().showMessage(message, 8000 if warning else 5000)
         self.canvas.update()
         self.play_notification(True)
         print(f"\n[DEBUG] Style Detection complete: {analyzed_count} bubbles")

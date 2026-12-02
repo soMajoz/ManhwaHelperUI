@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Callable
 
 from PIL import Image
+from .tile_manager import TileManager, DEFAULT_TILE_HEIGHT
 
 # Манхва-главы могут быть >89M пикселей (10 страниц × 20000×720 ≈ 144M).
 # Мы сами создаём это изображение, поэтому DecompressionBomb-проверка не нужна.
@@ -52,6 +53,9 @@ class PSDFolderService:
         self.pages: List[PSDPageInfo] = []
         self.combined_png: Optional[str] = None
         self._temp_dir: Optional[str] = None
+        self.folder_path: Optional[str] = None
+        self.tile_manifest_path: Optional[str] = None
+        self.tile_manager: Optional[TileManager] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -82,12 +86,14 @@ class PSDFolderService:
             print(f"[PSDFolderService] {msg}")
 
         _progress("Scanning folder for PSD files...")
+        self.folder_path = folder_path
         psd_paths = self._collect_psd_files(folder_path)
         if not psd_paths:
             raise ValueError(f"No PSD files found in: {folder_path}")
 
         _progress(f"Found {len(psd_paths)} PSD files, sorting...")
         psd_paths = self._natural_sort(psd_paths)
+        source_fingerprint = self._build_source_fingerprint(folder_path, psd_paths)
 
         # Создаём временную папку для промежуточных PNG
         self._temp_dir = tempfile.mkdtemp(prefix="manhwa_psd_")
@@ -137,6 +143,16 @@ class PSDFolderService:
         combined.save(combined_path, format="PNG", compress_level=1)
         self.combined_png = combined_path
 
+        _progress("Building lazy viewport tiles...")
+        tile_workspace = os.path.join(folder_path, ".manhwahelper")
+        self.tile_manager = TileManager.build_from_image(
+            combined_path,
+            tile_workspace,
+            tile_height=DEFAULT_TILE_HEIGHT,
+            source_fingerprint=source_fingerprint,
+        )
+        self.tile_manifest_path = str(self.tile_manager.manifest_path)
+
         _progress(
             f"Done. Combined size: {combined.width}x{combined.height} px, "
             f"{len(self.pages)} pages."
@@ -172,6 +188,9 @@ class PSDFolderService:
         self._temp_dir = None
         self.pages = []
         self.combined_png = None
+        self.folder_path = None
+        self.tile_manifest_path = None
+        self.tile_manager = None
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -188,6 +207,24 @@ class PSDFolderService:
         except OSError as e:
             raise ValueError(f"Cannot read folder: {e}")
         return result
+
+    @staticmethod
+    def _build_source_fingerprint(folder_path: str, psd_paths: List[str]) -> dict:
+        sources = []
+        for path in psd_paths:
+            stat = os.stat(path)
+            sources.append(
+                {
+                    "name": os.path.basename(path),
+                    "size": int(stat.st_size),
+                    "mtime_ns": int(stat.st_mtime_ns),
+                }
+            )
+        return {
+            "folder": os.path.abspath(folder_path),
+            "target_width": TARGET_WIDTH,
+            "sources": sources,
+        }
 
     @staticmethod
     def _natural_sort(paths: List[str]) -> List[str]:

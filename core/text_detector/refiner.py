@@ -20,13 +20,24 @@ except ImportError:
     DENSECRF_AVAILABLE = False
     print("[WARNING] pydensecrf not available. CRF refinement will use GrabCut fallback.")
 
-# Импорт PaddleOCR для нейросетевой сегментации
-try:
-    from paddleocr import PaddleOCR
-    PADDLEOCR_AVAILABLE = True
-except ImportError:
-    PADDLEOCR_AVAILABLE = False
-    print("[WARNING] PaddleOCR not available. PaddleRefiner will be disabled.")
+# PaddleOCR is imported lazily. Importing it while the semantic backend is
+# selected otherwise triggers its model-host connectivity check unnecessarily.
+PaddleOCR = None
+PADDLEOCR_AVAILABLE = False
+
+
+def _ensure_paddleocr() -> bool:
+    global PaddleOCR, PADDLEOCR_AVAILABLE
+    if PADDLEOCR_AVAILABLE:
+        return True
+    try:
+        from paddleocr import PaddleOCR as _PaddleOCR
+        PaddleOCR = _PaddleOCR
+        PADDLEOCR_AVAILABLE = True
+    except ImportError:
+        PADDLEOCR_AVAILABLE = False
+        print("[WARNING] PaddleOCR not available. PaddleRefiner will be disabled.")
+    return PADDLEOCR_AVAILABLE
 
 
 class AlgorithmicRefiner:
@@ -158,6 +169,105 @@ class AlgorithmicRefiner:
         return mask, new_bbox
 
 
+class SemanticTextRefiner:
+    """Refine a word mask with the deployed five-class semantic model.
+
+    This is the detector-side bridge for the PSD-trained model.  It replaces
+    Paddle DBNet as a *text-region detector/refiner*; Paddle may still be used
+    later by ``OCRHandler`` for character recognition.  The segmenter's text
+    class is used as the primary mask, while an existing YOLO character mask
+    is retained as a conservative recall supplement.
+    """
+
+    def __init__(
+        self,
+        checkpoint: str | None = None,
+        device: str | None = None,
+        segmenter=None,
+        semantic_config=None,
+    ):
+        from utils.semantic_style_detector import SemanticTextStyleDetector
+        from utils.yolo_style_detector import YOLOStyleDetectorConfig
+
+        config = semantic_config or YOLOStyleDetectorConfig(
+            debug_console=False,
+            debug_save_seg=False,
+        )
+        self.detector = SemanticTextStyleDetector(
+            checkpoint=checkpoint,
+            config=config,
+            segmenter=segmenter,
+            device=device,
+        )
+        self.segmenter = getattr(self.detector, "_segmenter", None)
+
+    @property
+    def is_available(self) -> bool:
+        return bool(self.segmenter is not None and self.detector.is_available)
+
+    def refine_detection(
+        self,
+        image: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        yolo_mask: np.ndarray = None,
+    ) -> np.ndarray:
+        if image is None or image.size == 0:
+            return yolo_mask
+
+        image_height, image_width = image.shape[:2]
+        x, y, width, height = (int(value) for value in bbox)
+        x1, y1 = max(0, x), max(0, y)
+        x2, y2 = min(image_width, x + max(1, width)), min(image_height, y + max(1, height))
+        if x2 <= x1 or y2 <= y1 or not self.is_available:
+            return yolo_mask
+
+        crop = image[y1:y2, x1:x2]
+        try:
+            segmented = self.segmenter.segment(crop)
+            masks = segmented.get("masks", {}) if isinstance(segmented, dict) else {}
+            semantic_mask = np.asarray(masks.get("text")) if masks.get("text") is not None else None
+            if semantic_mask is None:
+                return yolo_mask
+            if semantic_mask.shape[:2] != crop.shape[:2]:
+                semantic_mask = cv2.resize(
+                    semantic_mask,
+                    (crop.shape[1], crop.shape[0]),
+                    interpolation=cv2.INTER_NEAREST,
+                )
+            semantic_mask = (semantic_mask > 0).astype(np.uint8) * 255
+
+            result = np.zeros((image_height, image_width), dtype=np.uint8)
+            result[y1:y2, x1:x2] = semantic_mask
+            # Keep character pixels found by the existing detector, but do not
+            # allow them to escape the requested word crop.
+            if yolo_mask is not None and yolo_mask.shape[:2] == result.shape:
+                yolo_inside = np.zeros_like(result)
+                yolo_inside[y1:y2, x1:x2] = yolo_mask[y1:y2, x1:x2]
+                result = cv2.bitwise_or(result, yolo_inside)
+            if int(np.count_nonzero(result)) == 0:
+                return yolo_mask
+            return result
+        except Exception as error:
+            print(f"[SemanticTextRefiner] Segmentation error: {error}")
+            return yolo_mask
+
+    def refine_detection_from_mask(
+        self,
+        image: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        initial_mask: np.ndarray = None,
+    ) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
+        mask = self.refine_detection(image, bbox, yolo_mask=initial_mask)
+        if mask is None:
+            return None, bbox
+        coords = np.column_stack(np.where(mask > 0))
+        if len(coords) == 0:
+            return mask, bbox
+        y_min, x_min = coords.min(axis=0)
+        y_max, x_max = coords.max(axis=0)
+        return mask, (int(x_min), int(y_min), int(x_max - x_min), int(y_max - y_min))
+
+
 class PaddleRefiner:
     """
     Нейросетевая сегментация текста с использованием PaddleOCR v3.x (DBNet)
@@ -184,7 +294,7 @@ class PaddleRefiner:
         self.use_adaptive_threshold = use_adaptive_threshold
         self.ocr = None
         
-        if not PADDLEOCR_AVAILABLE:
+        if not _ensure_paddleocr():
             print("[PaddleRefiner] PaddleOCR not available, cannot initialize")
             return
         

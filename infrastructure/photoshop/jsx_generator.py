@@ -157,19 +157,43 @@ class JSXScriptGenerator:
         
         # 3. Layer Effects (Stroke, Glow, Gradient) - Appended to layerEffects
         
-        # STROKE
+        # STROKE / DOUBLE STROKE
+        # A preset remains the primary stroke override. The detected second
+        # ring is still exported around it when its colour is actually distinct.
         style_stroke = getattr(style, 'stroke', None)
-        style_stroke_active = style_stroke and getattr(style_stroke, 'enabled', False)
-        if style_stroke_active:
-             blk = self._generate_stroke_from_style(style_stroke)
-             if blk: 
-                 blocks.append(blk)
-                 blocks.append("effectsEnabled = true;")
-        elif bubble.stroke_enabled:
-             blk = self._generate_stroke_effect(bubble)
-             if blk: 
-                 blocks.append(blk)
-                 blocks.append("effectsEnabled = true;")
+        style_stroke_active = bool(style_stroke and getattr(style_stroke, 'enabled', False))
+        primary_active = style_stroke_active or bool(getattr(bubble, 'stroke_enabled', False))
+        double_active = bool(
+            getattr(bubble, 'double_stroke_enabled', False)
+            and float(getattr(bubble, 'double_stroke_width', 0.0) or 0.0) > 0.0
+        )
+
+        primary_color = (
+            getattr(style_stroke, 'color_hex', None)
+            if style_stroke_active
+            else getattr(bubble, 'stroke_color', None)
+        )
+        double_color = getattr(bubble, 'double_stroke_color', None)
+        adjacent_colors_differ = self._normalized_hex(primary_color) != self._normalized_hex(double_color)
+
+        stroke_block = ""
+        if primary_active and double_active and adjacent_colors_differ:
+            stroke_block = self._generate_double_stroke_effect(
+                bubble, style_stroke if style_stroke_active else None
+            )
+        elif primary_active:
+            stroke_block = (
+                self._generate_stroke_from_style(style_stroke)
+                if style_stroke_active
+                else self._generate_stroke_effect(bubble)
+            )
+        elif double_active:
+            # A lone outer ring is semantically just one visible stroke.
+            stroke_block = self._generate_promoted_double_stroke_effect(bubble)
+
+        if stroke_block:
+            blocks.append(stroke_block)
+            blocks.append("effectsEnabled = true;")
              
         # GLOW
         style_glow = getattr(style, 'glow', None)
@@ -335,14 +359,14 @@ class JSXScriptGenerator:
                 styleDesc.putUnitDouble(
                     stringIDToTypeID("leading"),
                     stringIDToTypeID("pointsUnit"),
-                    {computed_leading_pt:.4f} * coordRatio
+                    {computed_leading_pt:.4f}
                 );
                 desc.putObject(stringIDToTypeID("to"), stringIDToTypeID("textStyle"), styleDesc);
                 executeAction(idSet, desc, DialogModes.NO);
             }} catch(e) {{
                 try {{
                     textItem.autoLeading = false;
-                    textItem.leading = new UnitValue({computed_leading_pt:.4f} * coordRatio, 'pt');
+                    textItem.leading = new UnitValue({computed_leading_pt:.4f}, 'pt');
                 }} catch(e2) {{}}
             }}
         }})();
@@ -386,12 +410,16 @@ class JSXScriptGenerator:
                     }} catch (e) {{}}
                 }}
             }}
+            var mhFrameTopPx = y;
+            var mhFrameHeightPx = h;
             function _applyFrame(topPx, heightPx) {{
+                mhFrameTopPx = topPx;
+                mhFrameHeightPx = heightPx;
                 textItem.position = [
                     new UnitValue(x, 'px'),
                     new UnitValue(topPx, 'px')
                 ];
-                textItem.height = new UnitValue(heightPx, 'px');
+                textItem.height = new UnitValue(heightPx * coordRatio, 'pt');
             }}
             try {{
                 var bubbleTopPx = {bubble_y_pt:.4f};
@@ -407,7 +435,7 @@ class JSXScriptGenerator:
                 var raster1 = _measureRasterBoundsPx(textLayer, 0);
                 var raster1HeightPx = Math.max(1.0, raster1.bottom - raster1.top);
                 var raster1MidPx = (raster1.top + raster1.bottom) / 2.0;
-                var currentFrameTopPx = textItem.position[1].as('px');
+                var currentFrameTopPx = mhFrameTopPx;
                 var centeredFrameTopPx = currentFrameTopPx + (bubbleMidPx - raster1MidPx);
                 _applyFrame(centeredFrameTopPx, bubbleHeightPx);
 
@@ -418,8 +446,8 @@ class JSXScriptGenerator:
                 for (var pass = 0; pass < 5; pass++) {{
                     var raster = _measureRasterBoundsPx(textLayer, 0);
                     var rasterHeightPx = Math.max(1.0, raster.bottom - raster.top);
-                    var frameTopPx = textItem.position[1].as('px');
-                    var frameHeightPx = textItem.height.as('px');
+                    var frameTopPx = mhFrameTopPx;
+                    var frameHeightPx = mhFrameHeightPx;
                     var frameBottomPx = frameTopPx + frameHeightPx;
                     var topGapPx = raster.top - frameTopPx;
                     var bottomGapPx = frameBottomPx - raster.bottom;
@@ -452,8 +480,8 @@ class JSXScriptGenerator:
                 // top gap, so enforcing a symmetric (top+bottom) minimum height
                 // leaves visible air at the bottom on multi-line bubbles.
                 var finalRaster = _measureRasterBoundsPx(textLayer, 0);
-                var finalFrameTopPx = textItem.position[1].as('px');
-                var finalFrameHeightPx = textItem.height.as('px');
+                var finalFrameTopPx = mhFrameTopPx;
+                var finalFrameHeightPx = mhFrameHeightPx;
                 var finalBottomGapPx = (finalFrameTopPx + finalFrameHeightPx) - finalRaster.bottom;
                 if (finalBottomGapPx > desiredPadPx + 0.25) {{
                     var safeRasterHeightPx = Math.max(1.0, finalRaster.bottom - finalRaster.top);
@@ -476,8 +504,8 @@ class JSXScriptGenerator:
                 // so we shrink one extra step against a lightly contracted
                 // ("optical") raster bound.
                 var opticalRaster = _measureRasterBoundsPx(textLayer, opticalRadiusPx);
-                var opticalFrameTopPx = textItem.position[1].as('px');
-                var opticalFrameHeightPx = textItem.height.as('px');
+                var opticalFrameTopPx = mhFrameTopPx;
+                var opticalFrameHeightPx = mhFrameHeightPx;
                 var opticalBottomGapPx = (opticalFrameTopPx + opticalFrameHeightPx) - opticalRaster.bottom;
                 if (opticalBottomGapPx > desiredPadPx + 0.25) {{
                     var rawRasterBeforeOptical = _measureRasterBoundsPx(textLayer, 0);
@@ -507,8 +535,6 @@ class JSXScriptGenerator:
     
     def _generate_text_layer_base(self, bubble: BubbleData, style: Optional[TextStyle], conv: Dict, use_pt_vars: bool = False) -> str:
         """Генерирует базовый текстовый слой."""
-        from utils.text_utils import TextUtils
-
         pos_x, pos_y, width, height, font_var = ("x", "y", "w", "h", "font_px")
         
         # Computed leading support
@@ -519,8 +545,7 @@ class JSXScriptGenerator:
         raw = str(bubble.text_content or "...").strip()
         if raw.startswith("*"):
             raw = raw[1:].lstrip()
-        safe_text = TextUtils.sanitize_safe_text(raw or "...")
-        normalized_text = safe_text.replace('\r\n', '\n').replace('\r', '\n')
+        normalized_text = (raw or "...").replace('\r\n', '\n').replace('\r', '\n')
         text_escaped = (normalized_text
             .replace('\\', '\\\\')
             .replace('"', '\\"')
@@ -531,6 +556,9 @@ class JSXScriptGenerator:
                   '\x14', '\x15', '\x16', '\x17', '\x18', '\x19', '\x1a', '\x1b',
                   '\x1c', '\x1d', '\x1e', '\x1f'):
             text_escaped = text_escaped.replace(c, '')
+
+        layer_name = " ".join(normalized_text.split())[:240] or "empty text"
+        layer_name_escaped = layer_name.replace('\\', '\\\\').replace('"', '\\"')
 
         # Font handling
         font_name = getattr(style, "font_name", None)
@@ -570,7 +598,7 @@ class JSXScriptGenerator:
         // Create text layer in the group
         var textLayer = exportGroup.artLayers.add();
         textLayer.kind = LayerKind.TEXT;
-        textLayer.name = "bubble_{bubble.id}";
+        textLayer.name = "{layer_name_escaped}";
 
         var textItem = textLayer.textItem;
 
@@ -578,16 +606,17 @@ class JSXScriptGenerator:
         textItem.kind = TextType.PARAGRAPHTEXT;
         
         // CRITICAL PPI CONTRACT - DO NOT CHANGE WITHOUT A 350 PPI PHOTOSHOP SMOKE TEST.
-        // x/y/w/h are Photoshop pixel coordinates. Using 'pt' here scales them by
-        // doc.resolution / 72 and places text far away in non-72-PPI documents.
-        // font_px and leading are canvas pixel typography values; Photoshop type
-        // APIs expect points, so they are the only values converted by coordRatio.
+        // x/y are Photoshop pixel coordinates. Paragraph frame w/h are authored
+        // in pixels, but Photoshop's paragraph engine stores BoxBounds in points;
+        // raw px at 350 PPI silently expands the frame by doc.resolution / 72.
+        // Convert only paragraph frame size. Font size and leading are already
+        // typography points from text_form_service/style presets; converting
+        // them again makes high-PPI exports visibly tiny.
         textItem.position = [new UnitValue({pos_x}, 'px'), new UnitValue({pos_y}, 'px')];
-        textItem.width = new UnitValue({width}, 'px');
-        textItem.height = new UnitValue({height}, 'px');
+        textItem.width = new UnitValue({width} * coordRatio, 'pt');
+        textItem.height = new UnitValue({height} * coordRatio, 'pt');
 
-        // Font size converted from canvas pixels to document points.
-        textItem.size = new UnitValue({font_var} * coordRatio, 'pt');
+        textItem.size = new UnitValue({font_var}, 'pt');
         textItem.font = "{font_name}";
         
         // Text content
@@ -600,8 +629,7 @@ class JSXScriptGenerator:
         var compLeading = {leading_val};
         if (compLeading !== null && compLeading > 0) {{
             textItem.autoLeading = false;
-            // leading_val is a canvas pixel value; convert to document points.
-            textItem.leading = new UnitValue(compLeading * coordRatio, 'pt');
+            textItem.leading = new UnitValue(compLeading, 'pt');
         }} else if (textItem.kind == TextType.PARAGRAPHTEXT) {{
             textItem.autoLeading = true;
         }}
@@ -647,10 +675,11 @@ class JSXScriptGenerator:
     def _generate_stroke_effect(self, bubble: BubbleData) -> str:
         """Генерирует эффект обводки (DETECTED)"""
         rgb = ColorConverter.hex_to_rgb(bubble.stroke_color)
+        stroke_width = self._bounded_px(getattr(bubble, "stroke_width", 0.0), 128.0)
         
         return f"""
         // Stroke effect (Detected)
-        var strokeWidthPx = {bubble.stroke_width};
+        var strokeWidthPx = {stroke_width};
         
         var strokeDesc = new ActionDescriptor();
         strokeDesc.putBoolean(stringIDToTypeID("enabled"), true);
@@ -667,14 +696,114 @@ class JSXScriptGenerator:
         
         layerEffects.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), strokeDesc);
         """.strip()
+
+    @staticmethod
+    def _normalized_hex(color: Any) -> str:
+        """Normalize a colour solely for adjacent-effect equality checks."""
+        value = str(color or "").strip().lstrip("#").upper()
+        if len(value) == 3:
+            value = "".join(ch * 2 for ch in value)
+        return value
+
+    @staticmethod
+    def _bounded_px(value: Any, maximum: float) -> float:
+        try:
+            parsed = float(value or 0.0)
+        except (TypeError, ValueError):
+            parsed = 0.0
+        if not math.isfinite(parsed):
+            parsed = 0.0
+        return max(0.0, min(float(maximum), parsed))
+
+    def _generate_double_stroke_effect(
+        self,
+        bubble: BubbleData,
+        primary_style: Optional[StrokeSettings] = None,
+    ) -> str:
+        """Export two Photoshop strokes with a cumulative outer width."""
+        if primary_style is not None:
+            inner_color = getattr(primary_style, "color_hex", None) or "FFFFFF"
+            inner_width = getattr(primary_style, "size", 0.0)
+            inner_opacity = float(getattr(primary_style, "opacity", 100.0) or 100.0)
+        else:
+            inner_color = getattr(bubble, "stroke_color", None) or "FFFFFF"
+            inner_width = getattr(bubble, "stroke_width", 0.0)
+            inner_opacity = float(getattr(bubble, "stroke_opacity", 100.0) or 100.0)
+
+        outer_color = getattr(bubble, "double_stroke_color", None) or "000000"
+        inner_width = self._bounded_px(inner_width, 128.0)
+        outer_visible_width = self._bounded_px(
+            getattr(bubble, "double_stroke_width", 0.0), 128.0,
+        )
+        outer_opacity = float(getattr(bubble, "double_stroke_opacity", 100.0) or 100.0)
+        outer_total_width = min(256.0, inner_width + outer_visible_width)
+        inner_rgb = ColorConverter.hex_to_rgb(inner_color)
+        outer_rgb = ColorConverter.hex_to_rgb(outer_color)
+
+        return f"""
+        // Double stroke effect (Detected; outer first, inner second)
+        var innerStrokeWidthPx = {inner_width};
+        var outerStrokeWidthPx = {outer_total_width};
+        var frameFXList = new ActionList();
+
+        var outerStrokeDesc = new ActionDescriptor();
+        outerStrokeDesc.putBoolean(stringIDToTypeID("enabled"), true);
+        outerStrokeDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), outerStrokeWidthPx);
+        outerStrokeDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {outer_opacity});
+        outerStrokeDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+        outerStrokeDesc.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+        var outerStrokeColor = new ActionDescriptor();
+        outerStrokeColor.putDouble(stringIDToTypeID("red"), {outer_rgb[0]});
+        outerStrokeColor.putDouble(stringIDToTypeID("green"), {outer_rgb[1]});
+        outerStrokeColor.putDouble(stringIDToTypeID("blue"), {outer_rgb[2]});
+        outerStrokeDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), outerStrokeColor);
+        frameFXList.putObject(stringIDToTypeID("frameFX"), outerStrokeDesc);
+
+        var innerStrokeDesc = new ActionDescriptor();
+        innerStrokeDesc.putBoolean(stringIDToTypeID("enabled"), true);
+        innerStrokeDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), innerStrokeWidthPx);
+        innerStrokeDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {inner_opacity});
+        innerStrokeDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+        innerStrokeDesc.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+        var innerStrokeColor = new ActionDescriptor();
+        innerStrokeColor.putDouble(stringIDToTypeID("red"), {inner_rgb[0]});
+        innerStrokeColor.putDouble(stringIDToTypeID("green"), {inner_rgb[1]});
+        innerStrokeColor.putDouble(stringIDToTypeID("blue"), {inner_rgb[2]});
+        innerStrokeDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), innerStrokeColor);
+        frameFXList.putObject(stringIDToTypeID("frameFX"), innerStrokeDesc);
+
+        layerEffects.putList(stringIDToTypeID("frameFXMulti"), frameFXList);
+        """.strip()
+
+    def _generate_promoted_double_stroke_effect(self, bubble: BubbleData) -> str:
+        """Export a detected lone second ring as one ordinary stroke."""
+        rgb = ColorConverter.hex_to_rgb(getattr(bubble, "double_stroke_color", None) or "000000")
+        width = self._bounded_px(getattr(bubble, "double_stroke_width", 0.0), 128.0)
+        opacity = float(getattr(bubble, "double_stroke_opacity", 100.0) or 100.0)
+        return f"""
+        // Lone detected outer ring promoted to a single stroke
+        var strokeDesc = new ActionDescriptor();
+        strokeDesc.putBoolean(stringIDToTypeID("enabled"), true);
+        strokeDesc.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), {width});
+        strokeDesc.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {opacity});
+        strokeDesc.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+        strokeDesc.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+        var strokeColorDesc = new ActionDescriptor();
+        strokeColorDesc.putDouble(stringIDToTypeID("red"), {rgb[0]});
+        strokeColorDesc.putDouble(stringIDToTypeID("green"), {rgb[1]});
+        strokeColorDesc.putDouble(stringIDToTypeID("blue"), {rgb[2]});
+        strokeDesc.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), strokeColorDesc);
+        layerEffects.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), strokeDesc);
+        """.strip()
     
     def _generate_glow_effect(self, bubble: BubbleData) -> str:
         """Генерирует эффект свечения (DETECTED)"""
         rgb = ColorConverter.hex_to_rgb(bubble.glow_color)
+        glow_size = self._bounded_px(getattr(bubble, "glow_size", 0.0), 250.0)
         
         return f"""
         // Glow effect (Detected)
-        var glowSizePx = {bubble.glow_size};
+        var glowSizePx = {glow_size};
         
         var glowDesc = new ActionDescriptor();
         glowDesc.putBoolean(stringIDToTypeID("enabled"), true);
@@ -758,7 +887,7 @@ class JSXScriptGenerator:
     def _generate_stroke_from_style(self, stroke: StrokeSettings) -> str:
         """Генерирует stroke эффект из пресета (USER Override)."""
         rgb = ColorConverter.hex_to_rgb(stroke.color_hex or "FFFFFF")
-        size_raw = stroke.size or 3
+        size_raw = self._bounded_px(stroke.size or 3, 128.0)
         opacity = int(stroke.opacity or 100)
         enabled = getattr(stroke, 'enabled', False)
         
@@ -784,7 +913,7 @@ class JSXScriptGenerator:
     def _generate_glow_from_style(self, glow: GlowSettings) -> str:
         """Генерирует glow эффект из пресета (USER Override)."""
         rgb = ColorConverter.hex_to_rgb(glow.color_hex or "000000")
-        size_raw = float(getattr(glow, 'size', 10) or 10)
+        size_raw = self._bounded_px(getattr(glow, 'size', 10) or 10, 250.0)
         enabled = getattr(glow, 'enabled', False)
         
         return f"""

@@ -109,8 +109,8 @@ class OCRHandler:
         self.custom_detector = None
         if self.use_custom_detector and YoloTextDetector:
             try:
-                print(f"[OCR] Initializing Custom YoloTextDetector (refiner='algo')...", flush=True)
-                self.custom_detector = YoloTextDetector(use_gpu=use_gpu, refiner_type='algo')
+                print(f"[OCR] Initializing Custom YoloTextDetector (refiner='semantic')...", flush=True)
+                self.custom_detector = YoloTextDetector(use_gpu=use_gpu, refiner_type='semantic')
                 print(f"[OCR] Custom YoloTextDetector init OK", flush=True)
             except Exception as e:
                 print(f"[OCR] Custom Detector Init Error: {e}", flush=True)

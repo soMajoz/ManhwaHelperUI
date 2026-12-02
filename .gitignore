@@ -7,6 +7,7 @@
 /debug_seg/
 /segment_tuning_results/
 /temp_cache/
+.manhwahelper/
 /tmp/
 /tmp_detection_ab/
 /tmp_detection_debug/
@@ -27,3 +28,18 @@ __pycache__/
 manhwa_models/manhwa_segment_v1_large.pt
 manhwa_models/*.pt
 manhwa_models/*.pb
+
+# Кэши, IDE и логи (не нужны в репозитории)
+.idea/
+.cursor/
+.vscode/
+*.log
+crash_trace.txt
+export_debug.log
+
+# Веса моделей и чекпоинты: очень большие, хранить вне git
+manhwa_models/**/*.pt
+manhwa_models/**/*.pth
+manhwa_models/**/*.onnx
+manhwa_models/**/*.safetensors
+manhwa_models/**/*.pb

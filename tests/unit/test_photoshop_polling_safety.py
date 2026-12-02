@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 from PyQt6.QtCore import QCoreApplication, QSettings
 
@@ -47,3 +48,26 @@ def test_photoshop_polling_can_be_suspended_for_external_workers():
 
     vm._export_service._ps_bridge.get_open_documents.assert_not_called()
     vm._export_service._ps_bridge.get_active_document.assert_not_called()
+
+
+def test_export_uses_psd_folder_route_when_page_map_is_loaded_even_if_mode_desynced():
+    vm = _poll_vm(app_mode=AppMode.PS_CONNECTED)
+    vm._psd_folder_service = SimpleNamespace(pages=[object()])
+    vm.export_to_psd_folder = MagicMock()
+    vm.export_to_photoshop = MagicMock()
+
+    vm.start_export(bubble_ids=[1, 2, 3])
+
+    vm.export_to_psd_folder.assert_called_once_with(bubble_ids=[1, 2, 3])
+    vm.export_to_photoshop.assert_not_called()
+
+
+def test_direct_photoshop_export_is_redirected_for_loaded_psd_folder_session():
+    vm = _poll_vm(app_mode=AppMode.PS_CONNECTED)
+    vm._psd_folder_service = SimpleNamespace(pages=[object()])
+    vm.export_to_psd_folder = MagicMock()
+
+    result = vm.export_to_photoshop(bubble_ids=[9])
+
+    assert result == 0
+    vm.export_to_psd_folder.assert_called_once_with(bubble_ids=[9])

@@ -23,6 +23,7 @@ class DatasetSaver:
     """
     
     CROP_SIZE = 1280  # Размер квадратного кропа
+    IMAGE_SUFFIX = ".png"
     
     def __init__(self, base_path: str = "dataset_updates"):
         """
@@ -120,7 +121,30 @@ class DatasetSaver:
         try:
             # Создаем кроп
             crop, (bbox_x, bbox_y, bbox_w, bbox_h) = self.create_centered_crop(image, bubble)
-            
+            return self.save_detection_crop(
+                crop,
+                bubble,
+                original_filename,
+                (bbox_x, bbox_y, bbox_w, bbox_h),
+                reason=reason,
+            )
+        except Exception as e:
+            print(f"[DatasetSaver] ERROR saving detection: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def save_detection_crop(
+        self,
+        crop: np.ndarray,
+        bubble: BubbleData,
+        original_filename: str,
+        bbox_in_crop: Tuple[int, int, int, int],
+        reason: str = "deleted",
+    ) -> bool:
+        """Save an already prepared 1280x1280 crop and YOLO bbox."""
+        try:
+            bbox_x, bbox_y, bbox_w, bbox_h = bbox_in_crop
             # Папка для сохранения
             save_folder = self.get_today_folder()
             
@@ -129,8 +153,15 @@ class DatasetSaver:
             base_name = f"crop_{timestamp}_x{bubble.x}_y{bubble.y}"
             
             # Сохраняем изображение
-            img_path = save_folder / f"{base_name}.jpg"
-            cv2.imwrite(str(img_path), crop)
+            img_path = save_folder / f"{base_name}{self.IMAGE_SUFFIX}"
+            success, buffer = cv2.imencode(
+                ".png",
+                crop,
+                [cv2.IMWRITE_PNG_COMPRESSION, 0],
+            )
+            if not success:
+                raise RuntimeError("Failed to encode crop as PNG")
+            img_path.write_bytes(buffer.tobytes())
             
             # Сохраняем txt с координатами bbox в формате YOLO
             # Формат: class_id center_x center_y width height (нормализованные 0-1)
@@ -147,7 +178,7 @@ class DatasetSaver:
                 f.write(f"{bubble.class_id} {center_x_norm:.6f} {center_y_norm:.6f} {width_norm:.6f} {height_norm:.6f}\n")
             
             # Консоль + файл-лог, чтобы видеть порядок операций при падениях
-            print(f"[DatasetSaver] Saved deleted detection: {base_name}.jpg")
+            print(f"[DatasetSaver] Saved deleted detection: {base_name}{self.IMAGE_SUFFIX}")
             print(f"[DatasetSaver]   Class: {bubble.class_name} (ID: {bubble.class_id})")
             print(f"[DatasetSaver]   Original: {original_filename}")
             print(f"[DatasetSaver]   Reason: {reason}")
@@ -155,7 +186,7 @@ class DatasetSaver:
                 from utils.debug_log import debug_log
                 debug_log(
                     "DatasetSaver",
-                    f"saved base_name={base_name}.jpg class={bubble.class_name}({bubble.class_id}) "
+                    f"saved base_name={base_name}{self.IMAGE_SUFFIX} class={bubble.class_name}({bubble.class_id}) "
                     f"orig={original_filename} reason={reason} "
                     f"bbox=({bubble.x},{bubble.y},{bubble.w},{bubble.h})"
                 )
@@ -170,6 +201,46 @@ class DatasetSaver:
             traceback.print_exc()
             return False
 
+    def save_detection_from_tile_manager(
+        self,
+        tile_manager,
+        bubble: BubbleData,
+        original_filename: str,
+        reason: str = "deleted",
+    ) -> bool:
+        bubble_cx = bubble.x + bubble.w // 2
+        bubble_cy = bubble.y + bubble.h // 2
+        crop_x1 = int(bubble_cx) - self.CROP_SIZE // 2
+        crop_y1 = int(bubble_cy) - self.CROP_SIZE // 2
+        crop_rgb = tile_manager.read_crop((crop_x1, crop_y1, self.CROP_SIZE, self.CROP_SIZE))
+        if crop_rgb.size == 0:
+            return False
+
+        pad_left = max(0, -crop_x1)
+        pad_top = max(0, -crop_y1)
+        pad_bottom = self.CROP_SIZE - crop_rgb.shape[0]
+        pad_right = self.CROP_SIZE - crop_rgb.shape[1]
+        if pad_left > 0 or pad_top > 0 or pad_bottom > 0 or pad_right > 0:
+            crop_rgb = cv2.copyMakeBorder(
+                crop_rgb,
+                pad_top,
+                max(0, pad_bottom),
+                pad_left,
+                max(0, pad_right),
+                cv2.BORDER_CONSTANT,
+                value=(114, 114, 114),
+            )
+        crop_bgr = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2BGR)
+        bbox_x = bubble.x - max(0, crop_x1) + pad_left
+        bbox_y = bubble.y - max(0, crop_y1) + pad_top
+        return self.save_detection_crop(
+            crop_bgr,
+            bubble,
+            original_filename,
+            (bbox_x, bbox_y, bubble.w, bubble.h),
+            reason=reason,
+        )
+
     def save_detection_from_path(
         self,
         image_path: str,
@@ -180,7 +251,7 @@ class DatasetSaver:
         """Загрузить исходное изображение с диска и сохранить detection в dataset_updates."""
         if not image_path or not os.path.exists(image_path):
             return False
-        full_img = cv2.imread(image_path)
+        full_img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
         if full_img is None:
             return False
         return self.save_detection(full_img, bubble, original_filename, reason=reason)
@@ -215,6 +286,22 @@ class DatasetSaver:
         return self._executor.submit(
             self.save_detection_from_path,
             str(image_path),
+            bubble_copy,
+            original_filename,
+            reason,
+        )
+
+    def save_detection_from_tile_manager_async(
+        self,
+        tile_manager,
+        bubble: BubbleData,
+        original_filename: str,
+        reason: str = "deleted",
+    ) -> Future:
+        bubble_copy = copy.deepcopy(bubble)
+        return self._executor.submit(
+            self.save_detection_from_tile_manager,
+            tile_manager,
             bubble_copy,
             original_filename,
             reason,

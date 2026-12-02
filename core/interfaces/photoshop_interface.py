@@ -5,7 +5,7 @@ Photoshop Bridge Interface (Protocol)
 Принцип: Interface Segregation (ISP) - клиенты не должны зависеть от неиспользуемых методов
 """
 
-from typing import Protocol, runtime_checkable, Optional
+from typing import Any, Protocol, runtime_checkable, Optional
 from utils.types_struct import BubbleData
 
 
@@ -107,12 +107,13 @@ class IPhotoshopBridge(Protocol):
     
     # === TEXT LAYER CREATION ===
     
-    def create_text_layer(self, bubble: BubbleData) -> None:
+    def create_text_layer(self, bubble: BubbleData, style: Any = None) -> None:
         """
         Создать текстовый слой в Photoshop
         
         Args:
             bubble: Данные пузыря с текстом и стилями
+            style: Слитый пресет типографики (опционально)
             
         Raises:
             PhotoshopException: При ошибке создания слоя

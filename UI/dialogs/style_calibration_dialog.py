@@ -3,6 +3,8 @@
 Style Calibration Dialog - калибровка детектора стилей и отладочные инструменты (Photoshop-like тёмная тема).
 """
 
+from dataclasses import replace
+
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QDoubleSpinBox, QSpinBox, QPushButton, QLabel, QTextEdit,
@@ -180,7 +182,8 @@ class StyleCalibrationDialog(QDialog):
         return page
 
     def _get_config_from_ui(self) -> YOLOStyleDetectorConfig:
-        return YOLOStyleDetectorConfig(
+        return replace(
+            self.config,
             gradient_threshold=self.spin_gradient_threshold.value(),
             near_black_threshold=self.spin_near_black.value(),
             near_white_threshold=self.spin_near_white.value(),
@@ -208,7 +211,10 @@ class StyleCalibrationDialog(QDialog):
 
         import cv2
         import numpy as np
-        from utils.yolo_style_detector import YOLOSegmentStyleDetector
+        from UI.workers.style_detection_worker import (
+            _build_local_region_mask,
+            _create_style_detector,
+        )
 
         self.text_result.setPlainText("Запуск preview...")
 
@@ -231,19 +237,32 @@ class StyleCalibrationDialog(QDialog):
         item = self.main_window.canvas.current_bubbles[0]
         bbox = (item.bubble_data.x, item.bubble_data.y, item.bubble_data.w, item.bubble_data.h)
 
-        detector = YOLOSegmentStyleDetector(config=cfg)
-        if not detector.is_available:
-            self.text_result.setPlainText("YOLO-seg модель недоступна (ultralytics / manhwa_segment_v1_large.pt)")
-            return
-
-        styles = detector.detect_styles(full_img, bbox)
+        detector, backend, warning = _create_style_detector(cfg)
+        region_mask = _build_local_region_mask(item.bubble_data)
+        if backend == "semantic ensemble":
+            styles = detector.detect_styles(
+                full_img,
+                bbox,
+                region_mask=region_mask,
+                text_hint=getattr(item.bubble_data, "text_content", ""),
+            )
+        elif backend == "YOLO-seg":
+            styles = detector.detect_styles(full_img, bbox, region_mask=region_mask)
+        else:
+            styles = detector.detect_styles(full_img, bbox)
         lines = [
+            f"backend: {backend}",
+            f"warning: {warning}" if warning else "warning: none",
             f"text_color: {styles.get('text_color', '#000000')}",
             f"stroke: enabled={styles.get('stroke', {}).get('enabled', False)}",
         ]
         st = styles.get('stroke', {})
         if st.get('enabled'):
             lines.append(f"  color={st.get('color')}, width={st.get('width')}")
+        lines.append(f"double_stroke: enabled={styles.get('double_stroke', {}).get('enabled', False)}")
+        st2 = styles.get('double_stroke', {})
+        if st2.get('enabled'):
+            lines.append(f"  color={st2.get('color')}, width={st2.get('width')}")
         lines.append(f"gradient: enabled={styles.get('gradient', {}).get('enabled', False)}")
         gr = styles.get('gradient', {})
         if gr.get('enabled'):

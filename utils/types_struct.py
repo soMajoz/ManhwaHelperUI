@@ -1,5 +1,17 @@
 from dataclasses import dataclass, field
+import math
 from typing import Optional, List, Dict, Any
+
+
+def _bounded_style_px(value: Any, maximum: float) -> float:
+    """Normalize model/UI effect sizes before they reach export code."""
+    try:
+        parsed = float(value or 0.0)
+    except (TypeError, ValueError):
+        parsed = 0.0
+    if not math.isfinite(parsed):
+        parsed = 0.0
+    return max(0.0, min(float(maximum), parsed))
 
 
 @dataclass
@@ -47,6 +59,12 @@ class BubbleData:
     stroke_color: str = "#FFFFFF"
     stroke_width: float = 0.0  # Float для точности (OpenCV subpixel)
     stroke_opacity: float = 100.0  # 0.0 - 100.0
+
+    # ВТОРАЯ ВНЕШНЯЯ ОБВОДКА (видимая ширина за первой обводкой)
+    double_stroke_enabled: bool = False
+    double_stroke_color: str = "#000000"
+    double_stroke_width: float = 0.0
+    double_stroke_opacity: float = 100.0
 
     # ВНЕШНЕЕ СВЕЧЕНИЕ (Glow/Halo)
     glow_enabled: bool = False
@@ -125,6 +143,11 @@ class BubbleData:
             'stroke_width': self.stroke_width,
             'stroke_opacity': self.stroke_opacity,
 
+            'double_stroke_enabled': self.double_stroke_enabled,
+            'double_stroke_color': self.double_stroke_color,
+            'double_stroke_width': self.double_stroke_width,
+            'double_stroke_opacity': self.double_stroke_opacity,
+
             'glow_enabled': self.glow_enabled,
             'glow_color': self.glow_color,
             'glow_size': self.glow_size,
@@ -173,26 +196,46 @@ class BubbleData:
 
         # Stroke
         st = styles.get("stroke", {})
-        if st.get("enabled", False):
-            self.stroke_enabled = True
+        self.stroke_enabled = bool(st.get("enabled", False))
+        if self.stroke_enabled:
             self.stroke_color = st.get("color", "#FFFFFF")
             # Map 'size' (int from CV) or 'width' (from YOLO) to 'width' (float for data)
-            self.stroke_width = float(st.get("size") or st.get("width") or 0.0)
+            self.stroke_width = _bounded_style_px(
+                st.get("size") or st.get("width") or 0.0, 128.0,
+            )
             self.stroke_opacity = float(st.get("opacity", 100.0))
+        else:
+            self.stroke_width = 0.0
+
+        # Second stroke. Its width is the visible outer-ring width, not the
+        # cumulative Photoshop effect size.
+        st2 = styles.get("double_stroke", {})
+        self.double_stroke_enabled = bool(st2.get("enabled", False))
+        if self.double_stroke_enabled:
+            self.double_stroke_color = st2.get("color", "#000000")
+            self.double_stroke_width = _bounded_style_px(
+                st2.get("size") or st2.get("width") or 0.0, 128.0,
+            )
+            self.double_stroke_opacity = float(st2.get("opacity", 100.0))
+        else:
+            self.double_stroke_width = 0.0
 
         # Glow
         gl = styles.get("glow", {})
-        if gl.get("enabled", False):
-            self.glow_enabled = True
+        self.glow_enabled = bool(gl.get("enabled", False))
+        if self.glow_enabled:
             self.glow_color = gl.get("color", "#FFFFFF")
-            self.glow_size = float(gl.get("size", 0.0))
+            self.glow_size = _bounded_style_px(gl.get("size", 0.0), 250.0)
             self.glow_spread = float(gl.get("spread", 0.0))
             self.glow_opacity = float(gl.get("opacity", 75.0))
+        else:
+            self.glow_size = 0.0
+            self.glow_spread = 0.0
 
         # Gradient
         gr = styles.get("gradient", {})
-        if gr.get("enabled", False):
-            self.gradient_enabled = True
+        self.gradient_enabled = bool(gr.get("enabled", False))
+        if self.gradient_enabled:
             self.gradient_angle = float(gr.get("angle", 90.0))
             cols = gr.get("colors", [])
             if len(cols) >= 2:

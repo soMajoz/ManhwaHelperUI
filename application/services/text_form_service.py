@@ -32,6 +32,23 @@ DENSITY_DEFAULT = 0.45
 # Отступ при авто-центрировании (Collision Padding)
 AUTO_CENTER_PADDING = 4.0
 
+
+def _discrete_font_size_pt(value: float, min_font_size: float, max_font_size: float) -> float:
+    """Return the canonical whole-point size used by auto Form Text.
+
+    Fractional point sizes make an exact collision profile a different key for
+    every nearly identical bubble.  Auto-fitting therefore works on the same
+    finite whole-point grid that the offline profile queue can realistically
+    cover.  Manually authored styles are not changed here.
+    """
+    lower = max(1, int(math.ceil(float(min_font_size))))
+    upper = max(lower, int(math.floor(float(max_font_size))))
+    try:
+        rounded = int(math.floor(float(value) + 0.5))
+    except (TypeError, ValueError):
+        rounded = lower
+    return float(max(lower, min(upper, rounded)))
+
 _WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*", flags=re.UNICODE)
 _SOFT_SHORT_WORDS = {
     "и", "в", "во", "на", "но", "а", "с", "со", "к", "ко",
@@ -149,6 +166,29 @@ _LINE_COUNT_MODELS: Dict[str, Dict[str, Any]] = {
 }
 
 _NO_POST_CENTER_CLASSES = {"background", "speech_background", "system"}
+
+# Manual-reference calibration fitted against completed 350 PPI PSD exports.
+# The selector still decides the line breaks; this only nudges the final point
+# size toward the sizes used in the finished chapter so high-PPI exports do not
+# drift toward either microscopic or oversized text.
+_HIGH_PPI_FONT_CALIBRATION_CLASSES = ("background", "screams", "speech", "square", "system")
+_HIGH_PPI_FONT_CALIBRATION_COEF = (
+    -2.02261166,  # intercept
+    0.25552230,   # log(selected_font_size)
+    0.39236166,   # log(bubble_width)
+    0.33756588,   # log(bubble_height)
+    -0.23515652,  # log(chars_nonspace)
+    0.0,          # log(words_count)
+    0.05479579,   # log(bubble_aspect)
+)
+_HIGH_PPI_FONT_CALIBRATION_CLASS_COEF = {
+    "background": 0.63707626,
+    "screams": 0.14521407,
+    "speech": -0.03396898,
+    "square": 0.06054841,
+    "system": 0.15999409,
+}
+_LARGE_DOCUMENT_FONT_SELECTOR_MIN_WIDTH_PX = 1600.0
 
 
 def centering_strategy_for_class(class_name: str, text: str = "") -> str:
@@ -358,6 +398,65 @@ def _formula_features(poly: Any, text: str) -> Dict[str, float]:
         "chars_nonspace": float(chars_nonspace),
         "words_count": float(words_count),
     }
+
+
+def _calibrate_high_ppi_font_size(
+    shape_class: str,
+    font_size: float,
+    poly: Any,
+    formatted_text: str,
+    dpi: float,
+    min_font_size: float,
+    max_font_size: float,
+    document_size: Optional[Tuple[float, float]] = None,
+) -> float:
+    if (
+        dpi < 120.0
+        or not _uses_large_document_font_selector(document_size)
+        or poly is None
+        or not hasattr(poly, "bounds")
+    ):
+        return _discrete_font_size_pt(font_size, min_font_size, max_font_size)
+
+    cls = _normalize_formula_class(shape_class)
+    if cls not in (*_HIGH_PPI_FONT_CALIBRATION_CLASSES, "thought"):
+        return _discrete_font_size_pt(font_size, min_font_size, max_font_size)
+
+    try:
+        features = _formula_features(poly, formatted_text)
+        coeff = _HIGH_PPI_FONT_CALIBRATION_COEF
+        log_value = (
+            coeff[0]
+            + coeff[1] * math.log(max(float(font_size), 1e-6))
+            + coeff[2] * math.log(max(float(features["bubble_width"]), 1e-6))
+            + coeff[3] * math.log(max(float(features["bubble_height"]), 1e-6))
+            + coeff[4] * math.log(max(float(features["chars_nonspace"]), 1e-6))
+            + coeff[5] * math.log(max(float(features["words_count"]), 1e-6))
+            + coeff[6] * math.log(max(float(features["bubble_aspect"]), 1e-6))
+            + _HIGH_PPI_FONT_CALIBRATION_CLASS_COEF.get(cls, 0.0)
+        )
+        calibrated = math.exp(log_value)
+        if not math.isfinite(calibrated) or calibrated <= 0:
+            return _discrete_font_size_pt(font_size, min_font_size, max_font_size)
+        lower = max(float(min_font_size), float(font_size) * 0.45)
+        upper = min(float(max_font_size), float(font_size) * 1.65)
+        return _discrete_font_size_pt(max(lower, min(upper, calibrated)), min_font_size, max_font_size)
+    except Exception:
+        return _discrete_font_size_pt(font_size, min_font_size, max_font_size)
+
+
+def _uses_large_document_font_selector(document_size: Optional[Tuple[float, float]]) -> bool:
+    if not document_size:
+        return False
+    try:
+        width = max(1.0, float(document_size[0]))
+        height = max(1.0, float(document_size[1]))
+    except Exception:
+        return False
+    # The problematic export class is wide high-resolution scans, not simply
+    # long webtoon chapters. A normal 720x25000 chapter must stay on the
+    # established selector.
+    return width >= _LARGE_DOCUMENT_FONT_SELECTOR_MIN_WIDTH_PX
 
 
 def _layout_profile_for_shape(shape_class: str) -> Optional[str]:
@@ -780,12 +879,18 @@ def _background_coverage_metrics(poly: Any, placed_lines: Any) -> Tuple[float, f
 def _build_sample_sizes(estimated_size: float, min_font_size: float, max_font_size: float) -> List[float]:
     current_size = max(min_font_size, min(max_font_size, estimated_size))
     sample_top = min(max_font_size, max(current_size, estimated_size * 1.12))
-    sample_sizes = {round(current_size, 2), round(min_font_size, 2), round(sample_top, 2)}
-    if sample_top - min_font_size > 0.25:
+    lower = max(1, int(math.ceil(min_font_size)))
+    upper = max(lower, int(math.floor(sample_top)))
+    sample_sizes = {
+        lower,
+        upper,
+        int(_discrete_font_size_pt(current_size, min_font_size, sample_top)),
+    }
+    if upper - lower > 0:
         for i in range(12):
             frac = i / 11.0
-            sample_sizes.add(round(min_font_size + (sample_top - min_font_size) * frac, 2))
-    return sorted(sample_sizes, reverse=True)
+            sample_sizes.add(int(round(lower + (upper - lower) * frac)))
+    return [float(size) for size in sorted(sample_sizes, reverse=True)]
 
 
 def _line_ratio_stats(placed_lines: Any) -> Dict[str, float]:
@@ -2101,27 +2206,27 @@ def _maximize_background_size(
     if cls != "background" or target_lines <= 0:
         return base_size, target_lines, base_placed_lines, base_formatted_text
 
-    best_size = float(base_size)
+    best_size = _discrete_font_size_pt(base_size, min_font_size, max_font_size)
     best_lines = target_lines
     best_placed = base_placed_lines
     best_text = base_formatted_text
     best_metrics = _background_coverage_metrics(poly, base_placed_lines)
 
-    low = float(base_size)
-    high = float(max(max_font_size, base_size))
-    if high <= low + 0.05:
+    low = int(best_size)
+    high = max(low, int(math.floor(max(max_font_size, base_size))))
+    if high <= low:
         return best_size, best_lines, best_placed, best_text
 
     for _ in range(14):
-        mid = (low + high) * 0.5
-        if mid <= best_size + 0.02:
+        if low > high:
             break
+        mid = (low + high) // 2
 
         success, lines_count, placed_lines, preprocessed = _try_layout_at_size(
-            text, poly, style, font_path, mid, dpi, shape_class
+            text, poly, style, font_path, float(mid), dpi, shape_class
         )
         if not success or not placed_lines or lines_count != target_lines:
-            high = mid
+            high = mid - 1
             continue
 
         formatted_text = _reconstruct_text(placed_lines, preprocessed)
@@ -2131,15 +2236,15 @@ def _maximize_background_size(
             or metrics[2] > best_metrics[2] + 0.002
             or metrics[0] > best_metrics[0] + 0.002
         )
-        if better_fill or mid >= best_size:
-            best_size = mid
+        if better_fill or mid >= int(best_size):
+            best_size = float(mid)
             best_lines = lines_count
             best_placed = placed_lines
             best_text = formatted_text
             best_metrics = metrics
-            low = mid
+            low = mid + 1
         else:
-            high = mid
+            high = mid - 1
 
     return best_size, best_lines, best_placed, best_text
 
@@ -2235,6 +2340,60 @@ def _text_style_to_typeset(style: Any, font_path: str, override_font_size: Optio
         hyphenation_enabled=True,
         hyphenation_lang="ru",
     )
+
+
+def _apply_metric_centering_to_bubble(
+    bubble: Any,
+    placed_lines: Sequence[Any],
+    font_size: float,
+    dpi: float,
+    shaper: Any = None,
+) -> bool:
+    """Provide the non-Photoshop fallback for special-punctuation centering.
+
+    The full exact mask, if calibrated, refines this during export.  For an
+    unknown run, punctuation must still remain centred in its detection rather
+    than falling back to the generic Alt-drag path.  This intentionally leaves
+    normal text untouched: only ``detection_center`` owns this override.
+    """
+    del dpi
+    if centering_strategy_for_class(
+        getattr(bubble, "class_name", "speech"), getattr(bubble, "text_content", "")
+    ) != "detection_center" or not placed_lines:
+        return False
+
+    first_line, last_line = placed_lines[0], placed_lines[-1]
+    try:
+        metric_asc, metric_desc = shaper.get_font_metrics() if shaper is not None else (0.0, 0.0)
+    except Exception:
+        metric_asc, metric_desc = 0.0, 0.0
+    default_asc = max(0.0, float(metric_asc or 0.0), float(font_size) * 0.8)
+    default_desc = min(0.0, float(metric_desc or 0.0), -float(font_size) * 0.2)
+
+    def _line_extent(line: Any, *, top: bool) -> float:
+        values = []
+        for atom in getattr(line, "atoms", ()) or ():
+            extent = getattr(atom, "vertical_extents", None)
+            if not getattr(atom, "is_space", False) and extent:
+                values.append(float(extent[0 if top else 1]))
+        if values:
+            return max(values) if top else min(values)
+        return default_asc if top else default_desc
+
+    top = float(first_line.baseline_y) - _line_extent(first_line, top=True)
+    bottom = float(last_line.baseline_y) - _line_extent(last_line, top=False)
+    visual_height = bottom - top
+    if not math.isfinite(visual_height) or visual_height <= 0:
+        return False
+    frame_y = float(getattr(bubble, "y", 0.0))
+    frame_h = max(1.0, float(getattr(bubble, "h", 1.0)))
+    bubble.auto_centered_coords = {
+        "mode": "detection_center",
+        "y": frame_y + (frame_h - visual_height) / 2.0,
+        "h": frame_h,
+        "collision_source": "metric_detection_fallback",
+    }
+    return True
 
 
 def _get_usable_start_y(poly: Any, leading_px: float, min_width: float) -> float:
@@ -2653,6 +2812,7 @@ def _fit_text_to_bubble(
     shape_class: str = "speech",
     use_mask_area_ceiling: bool = False,
     estimation_poly: Any = None,
+    document_size: Optional[Tuple[float, float]] = None,
 ) -> Tuple[float, int, bool, Any, str]:
     """
     Подбирает размер шрифта с приоритетом формы над размером.
@@ -2756,6 +2916,16 @@ def _fit_text_to_bubble(
                 base_placed_lines=best_placed,
                 base_formatted_text=formatted_text,
             )
+        best_size = _calibrate_high_ppi_font_size(
+            shape_class=shape_class,
+            font_size=best_size,
+            poly=poly,
+            formatted_text=formatted_text,
+            dpi=dpi,
+            min_font_size=min_font_size,
+            max_font_size=max_font_size,
+            document_size=document_size,
+        )
         formatted_text = _sanitize_formatted_text(_normalize_short_word_breaks(formatted_text, shape_class))
         return best_size, best_lines, True, best_placed, formatted_text
 
@@ -2774,6 +2944,8 @@ def run_form_for_bubbles(
     preset_manager: Any,
     current_preset_name: str,
     dpi: float = 96.0,
+    document_size: Optional[Tuple[float, float]] = None,
+    exact_collision_service: Any = None,
 ) -> Tuple[int, List[str]]:
     """
     Формовка текста под все переданные баблы.
@@ -2799,6 +2971,7 @@ def run_form_for_bubbles(
         "bubbles_count": len(bubbles),
         "preset": current_preset_name,
         "dpi": dpi,
+        "document_size": document_size,
     }, "I")
 
     if not bubbles:
@@ -2910,18 +3083,21 @@ def run_form_for_bubbles(
         
         try:
             use_mask_area_ceiling = poly is not None and getattr(data, "text_safe_polygon", None) is not None
-            computed_size, lines_count, success, placed_lines, formatted_text = _fit_text_to_bubble(
-                text=text,
-                poly=poly,
-                style=style,
-                font_path=font_path,
-                dpi=dpi,
-                min_font_size=6.0,
-                max_font_size=max_size,
-                shape_class=class_name,
-                use_mask_area_ceiling=use_mask_area_ceiling,
-                estimation_poly=estimation_poly,
-            )
+            fit_kwargs = {
+                "text": text,
+                "poly": poly,
+                "style": style,
+                "font_path": font_path,
+                "dpi": dpi,
+                "min_font_size": 6.0,
+                "max_font_size": max_size,
+                "shape_class": class_name,
+                "use_mask_area_ceiling": use_mask_area_ceiling,
+                "estimation_poly": estimation_poly,
+            }
+            if document_size is not None:
+                fit_kwargs["document_size"] = document_size
+            computed_size, lines_count, success, placed_lines, formatted_text = _fit_text_to_bubble(**fit_kwargs)
         except Exception as e:
             log("BUBBLE", "SKIP", {"id": bid, "reason": "fit_failed", "error": str(e)}, "E")
             data.form_success = False
@@ -2944,7 +3120,7 @@ def run_form_for_bubbles(
             }, "W")
             continue
 
-        data.computed_font_size = round(computed_size, 1)
+        data.computed_font_size = _discrete_font_size_pt(computed_size, 6.0, max_size)
         data.form_shape = shape_used
         data.form_lines_count = lines_count
         data.form_success = success
@@ -2971,6 +3147,36 @@ def run_form_for_bubbles(
         if formatted_text:
             data.text_content = formatted_text
             log("FIT_RESULT", "TEXT_UPDATE", {"id": bid, "new_text": formatted_text}, "D")
+
+        # Exact masks are an additional post-layout gate.  They never replace
+        # shaping for an unknown run: such a run is queued offline and retains
+        # the existing deterministic layout until promoted.
+        if exact_collision_service is not None and document_size is not None:
+            try:
+                from application.services.export_psd_folder_service import ExportPSDFolderService
+                page = SimpleNamespace(original_width=int(document_size[0]), original_height=int(document_size[1]))
+                spec = ExportPSDFolderService._build_exact_collision_spec(data, style, dpi, page)
+                collision = exact_collision_service.route_and_validate_safe_polygon(
+                    spec,
+                    list(poly.exterior.coords),
+                    origin_x=float(getattr(data, "x", 0.0)),
+                    origin_y=float(getattr(data, "y", 0.0)),
+                )
+                if collision.get("action") == "use_exact_text_mask" and not collision.get("validated"):
+                    data.form_success = False
+                    data.auto_centered_coords = None
+                    log("EXACT_COLLISION", "OUTSIDE_SAFE_MASK", {"id": bid, "outside_pixels": collision.get("outside_pixels", 0)}, "W")
+                    continue
+                log("EXACT_COLLISION", "ROUTE", {"id": bid, "action": collision.get("action"), "validated": collision.get("validated")}, "D")
+            except Exception as error:
+                # A promoted profile must never be silently accepted when its
+                # validation path is unavailable or malformed.  Unknown runs
+                # are routed normally above; this branch is a true failure of
+                # a supposedly exact validation.
+                data.form_success = False
+                data.auto_centered_coords = None
+                log("EXACT_COLLISION", "UNAVAILABLE", {"id": bid, "error": type(error).__name__}, "W")
+                continue
 
         log("FIT_RESULT", "COMPUTED", {
             "id": bid,

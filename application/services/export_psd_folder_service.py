@@ -14,8 +14,10 @@ Export PSD Folder Service — экспорт баблов в PSD-файлы че
 import copy
 import math
 import os
+import time
 import traceback
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Any
 
 from utils.types_struct import BubbleData
@@ -58,6 +60,8 @@ class ExportPSDFolderService:
     def __init__(self, psd_folder_service: PSDFolderService, write_debug_txt: bool = True):
         self._folder_service = psd_folder_service
         self._write_debug_txt = bool(write_debug_txt)
+        self._exact_text_collision_service = None
+        self._exact_text_collision_root = None
 
     def set_write_debug_txt(self, enabled: bool) -> None:
         self._write_debug_txt = bool(enabled)
@@ -83,6 +87,11 @@ class ExportPSDFolderService:
             if progress_callback:
                 progress_callback(msg)
             print(f"[ExportPSDFolderService] {msg}")
+            try:
+                from utils.debug_log import debug_log
+                debug_log("ExportPSDFolderService", msg)
+            except Exception:
+                pass
 
         if not self._folder_service.pages:
             raise RuntimeError("PSD folder not loaded.")
@@ -112,6 +121,7 @@ class ExportPSDFolderService:
             _progress(f"[{file_idx + 1}/{total_files}] {fname} — {len(page_bubbles)} bubbles")
 
             try:
+                selector_document_size = self._font_selector_document_size(page)
                 # 1. Открыть PSD в Photoshop
                 jsx_path = psd_path.replace("\\", "/")
                 conn.execute_jsx(f"""
@@ -142,25 +152,30 @@ class ExportPSDFolderService:
                         style = self._get_bubble_style(local_bubble, preset)
                         
                         # [NEW] Формуем текст заново для PSD-размеров, чтобы получить переносы строк
-                        self._typeset_bubble(local_bubble, style, document_dpi)
+                        self._typeset_bubble(
+                            local_bubble,
+                            style,
+                            document_dpi,
+                            document_size=selector_document_size,
+                        )
                         debug_bubbles.append(local_bubble)
                         prepared_items.append((local_bubble, style))
                     except Exception as e:
                         _progress(f"  ✗ bubble ID={bubble.id}: {e}")
 
                 if prepared_items:
-                    shrink_stats = self._apply_fast_scratch_alt_shrink(
-                        conn,
+                    shrink_stats = self._apply_local_exact_alt_shrink(
                         [item[0] for item in prepared_items],
                         [item[1] for item in prepared_items],
                         document_dpi,
+                        page,
                         _progress,
                     )
                     if shrink_stats.get("processed", 0):
                         _progress(
-                            "  scratch centering: "
+                            "  exact local centering: "
                             f"{shrink_stats.get('applied', 0)}/{shrink_stats.get('processed', 0)} applied, "
-                            f"{shrink_stats.get('fallback', 0)} fallback"
+                            f"{shrink_stats.get('fallback', 0)} queued/fallback"
                         )
 
                 # 5. Добавить текстовые слои для каждого бабла
@@ -169,7 +184,22 @@ class ExportPSDFolderService:
                         script = jsx_gen.generate_text_layer_script(
                             local_bubble, style, document_dpi=document_dpi
                         )
+                        layer_mode = self._layer_centering_log_mode(local_bubble, style)
+                        self._debug_log_only(
+                            f"layer start: id={local_bubble.id} class={getattr(local_bubble, 'class_name', '')} "
+                            f"mode={layer_mode}"
+                        )
+                        started_at = time.perf_counter()
                         conn.execute_jsx(script)
+                        elapsed = time.perf_counter() - started_at
+                        self._debug_log_only(
+                            f"layer done: id={local_bubble.id} class={getattr(local_bubble, 'class_name', '')} "
+                            f"mode={layer_mode} elapsed={elapsed:.2f}s"
+                        )
+                        if elapsed >= 5.0:
+                            _progress(
+                                f"  slow layer ID={local_bubble.id}: {elapsed:.1f}s ({layer_mode})"
+                            )
                         count += 1
                     except Exception as e:
                         _progress(f"  ✗ bubble ID={local_bubble.id}: {e}")
@@ -248,6 +278,37 @@ class ExportPSDFolderService:
         
         return b
 
+    def _font_selector_document_size(self, page: PSDPageInfo) -> Tuple[float, float]:
+        """Return chapter-sized canvas for large-document font selection.
+
+        Folder export opens PSDs page-by-page, but the Form Text selector should
+        switch for the full stitched chapter size. Using each page size would
+        keep long chapters on the small-document selector.
+        """
+        tile_manager = getattr(self._folder_service, "tile_manager", None)
+        try:
+            width = float(getattr(tile_manager, "width", 0) or 0)
+            height = float(getattr(tile_manager, "height", 0) or 0)
+            if width > 0 and height > 0:
+                return width, height
+        except Exception:
+            pass
+
+        try:
+            pages = list(getattr(self._folder_service, "pages", []) or [])
+            if pages:
+                width = max(float(getattr(item, "original_width", 0) or 0) for item in pages)
+                y_end = max(float(getattr(item, "y_end", 0) or 0) for item in pages)
+                if width > 0 and y_end > 0:
+                    return width, y_end
+                height = sum(float(getattr(item, "original_height", 0) or 0) for item in pages)
+                if width > 0 and height > 0:
+                    return width, height
+        except Exception:
+            pass
+
+        return float(getattr(page, "original_width", 0) or 0), float(getattr(page, "original_height", 0) or 0)
+
     # ------------------------------------------------------------------
     # Grouping
     # ------------------------------------------------------------------
@@ -318,6 +379,112 @@ class ExportPSDFolderService:
         center_y = y_f + h_f / 2.0
         return center_y - target_h / 2.0, float(target_h)
 
+    def _exact_collision_service(self):
+        """Create one folder-scoped, Photoshop-free collision runtime."""
+        from application.services.exact_text_collision_service import ExactTextCollisionService, collision_storage_root
+
+        folder = Path(getattr(self._folder_service, "folder_path", None) or ".").resolve()
+        root = collision_storage_root(folder)
+        if self._exact_text_collision_service is None or self._exact_text_collision_root != root:
+            self._exact_text_collision_service = ExactTextCollisionService(
+                root / "catalog.json", root / "requests",
+            )
+            self._exact_text_collision_root = root
+        return self._exact_text_collision_service
+
+    @staticmethod
+    def _build_exact_collision_spec(bubble: BubbleData, style: Any, dpi: float, page: PSDPageInfo):
+        """Describe the exact paragraph Photoshop will export, or reject safely."""
+        from application.services.text_form_service import _resolve_font_path
+        from experiments.exact_paragraph_run_atlas import ExactParagraphRunSpec
+        from experiments.local_cooltype_api import FontFaceIdentity
+
+        text = str(getattr(bubble, "text_content", "") or "").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r")
+        font_name = getattr(style, "font_name", None) or getattr(bubble, "font_family", None) or "ArialMT"
+        font_path = _resolve_font_path(font_name)
+        if not text or not font_path or not os.path.isfile(font_path):
+            raise LookupError("text or font is unavailable for exact collision")
+        anti_alias = str(getattr(style, "anti_alias_method", "sharp") or "sharp").lower()
+        justification = str(getattr(style, "justification", "center") or "center").lower()
+        if justification == "justify":
+            raise LookupError("justified text has no exact collision profile contract")
+        if (
+            float(getattr(style, "tracking", 0) or 0) != 0
+            or float(getattr(style, "horizontal_scale", 100) or 100) != 100
+            or float(getattr(style, "vertical_scale", 100) or 100) != 100
+            or bool(getattr(style, "faux_bold", False))
+            or bool(getattr(style, "faux_italic", False))
+        ):
+            raise LookupError("styled typography has no exact collision profile contract")
+        leading = getattr(bubble, "computed_leading", None)
+        if leading is None:
+            preset_leading = getattr(style, "leading", None)
+            leading = preset_leading if isinstance(preset_leading, (int, float)) else None
+        auto_leading = leading is None
+        if not auto_leading and float(leading) <= 0:
+            raise LookupError("invalid explicit leading for exact collision")
+        size = getattr(bubble, "computed_font_size", None) or getattr(style, "font_size", None)
+        if size is None or float(size) <= 0:
+            raise LookupError("text size is unavailable for exact collision")
+        stroke = getattr(style, "stroke", None)
+        stroke_px = float(getattr(stroke, "size", 0.0) or 0.0) if bool(getattr(stroke, "enabled", False)) else 0.0
+        return ExactParagraphRunSpec(
+            FontFaceIdentity.from_file(font_path), anti_alias, float(size), float(dpi), text,
+            int(page.original_width), int(page.original_height),
+            float(bubble.x), float(bubble.y), float(bubble.w), float(bubble.h),
+            float(leading or 0.0), justification, stroke_px=stroke_px, auto_leading=auto_leading,
+        )
+
+    def _apply_local_exact_alt_shrink(
+        self,
+        local_bubbles: List[BubbleData],
+        styles: List[Any],
+        document_dpi: float,
+        page: PSDPageInfo,
+        progress,
+    ) -> Dict[str, int]:
+        """Use promoted local masks; never invoke Photoshop for Alt-drag measurement."""
+        from application.services.text_form_service import centering_strategy_for_class
+
+        stats = {"processed": 0, "applied": 0, "fallback": 0, "queued": 0}
+        collision = self._exact_collision_service()
+        for bubble, style in zip(local_bubbles, styles):
+            strategy = centering_strategy_for_class(
+                getattr(bubble, "class_name", "speech"), getattr(bubble, "text_content", "")
+            )
+            if strategy not in ("fast_alt", "detection_center"):
+                continue
+            stats["processed"] += 1
+            try:
+                spec = self._build_exact_collision_spec(bubble, style, document_dpi, page)
+                result = (
+                    collision.route_and_center_detection(spec, y=float(bubble.y), h=float(bubble.h))
+                    if strategy == "detection_center"
+                    else collision.route_and_shrink(spec, y=float(bubble.y), h=float(bubble.h))
+                )
+            except Exception as exc:
+                stats["fallback"] += 1
+                self._debug_log_only(f"exact collision unavailable: id={bubble.id} reason={exc}")
+                continue
+            if result.get("applied"):
+                bubble.auto_centered_coords = {
+                    "mode": "detection_center" if strategy == "detection_center" else "fast_alt_frame",
+                    "y": float(result["y"]),
+                    "h": float(result["h"]),
+                    "shrink_px": float(bubble.h) - float(result["h"]),
+                    "collision_source": "exact_local_mask",
+                }
+                if strategy == "detection_center":
+                    bubble.auto_centered_coords["center_rel_px"] = float(result["center_rel_px"])
+                stats["applied"] += 1
+            else:
+                if result.get("action") == "queue_offline_exact_paragraph_run_calibration":
+                    stats["queued"] += 1
+                stats["fallback"] += 1
+        if progress and stats["queued"]:
+            progress(f"  exact collision: queued {stats['queued']} unknown text profiles")
+        return stats
+
     def _apply_fast_scratch_alt_shrink(
         self,
         conn,
@@ -335,6 +502,7 @@ class ExportPSDFolderService:
         from application.services.text_form_service import centering_strategy_for_class
 
         candidates: List[Tuple[BubbleData, Any, str]] = []
+        skip_counts: Counter[str] = Counter()
         for bubble, style in zip(local_bubbles, styles):
             strategy = centering_strategy_for_class(
                 getattr(bubble, "class_name", "speech"),
@@ -342,10 +510,21 @@ class ExportPSDFolderService:
             )
             if strategy == "detection_center" and getattr(bubble, "text_content", None):
                 candidates.append((bubble, style, strategy))
-            elif strategy == "fast_alt" and self._can_fast_alt_shrink(bubble, style):
-                candidates.append((bubble, style, strategy))
+            elif strategy == "fast_alt":
+                reason = self._fast_alt_shrink_skip_reason(bubble, style)
+                if reason is None:
+                    candidates.append((bubble, style, strategy))
+                else:
+                    skip_counts[reason] += 1
+            else:
+                skip_counts[f"strategy:{strategy}"] += 1
 
         stats = {"processed": len(candidates), "applied": 0, "fallback": 0}
+        if progress and skip_counts:
+            summary = ", ".join(f"{key}={value}" for key, value in sorted(skip_counts.items()))
+            progress(
+                f"  scratch candidates: {len(candidates)}/{len(local_bubbles)}; skipped {summary}"
+            )
         if not candidates:
             return stats
 
@@ -416,25 +595,49 @@ class ExportPSDFolderService:
 
     @staticmethod
     def _can_fast_alt_shrink(bubble: BubbleData, style: Any) -> bool:
+        return ExportPSDFolderService._fast_alt_shrink_skip_reason(bubble, style) is None
+
+    @staticmethod
+    def _fast_alt_shrink_skip_reason(bubble: BubbleData, style: Any) -> Optional[str]:
         from application.services.text_form_service import centering_strategy_for_class
 
-        if centering_strategy_for_class(
+        strategy = centering_strategy_for_class(
             getattr(bubble, "class_name", "speech"),
             getattr(bubble, "text_content", ""),
-        ) != "fast_alt":
-            return False
+        )
+        if strategy != "fast_alt":
+            return f"strategy:{strategy}"
         if not getattr(bubble, "text_content", None):
-            return False
-        if getattr(bubble, "auto_centered_coords", None):
-            return False
-        if getattr(bubble, "stroke_enabled", False) or getattr(bubble, "glow_enabled", False):
-            return False
-        if style is not None:
-            stroke = getattr(style, "stroke", None)
-            glow = getattr(style, "glow", None)
-            if bool(getattr(stroke, "enabled", False)) or bool(getattr(glow, "enabled", False)):
-                return False
-        return True
+            return "empty_text"
+        auto_coords = getattr(bubble, "auto_centered_coords", None)
+        if isinstance(auto_coords, dict):
+            mode = str(auto_coords.get("mode", ""))
+            if mode in ("fast_alt_frame", "mask_center", "detection_center"):
+                return "final_coords"
+        return None
+
+    @staticmethod
+    def _layer_centering_log_mode(bubble: BubbleData, style: Any) -> str:
+        auto_coords = getattr(bubble, "auto_centered_coords", None)
+        auto_mode = str(auto_coords.get("mode", "")) if isinstance(auto_coords, dict) else ""
+        if auto_mode:
+            return auto_mode
+        should_force_leading = bool(
+            style and getattr(style, "leading", "auto") not in (None, "auto")
+        )
+        if auto_coords and not should_force_leading:
+            return "legacy_auto_main_doc"
+        if auto_coords and should_force_leading:
+            return "legacy_xy_forced_leading"
+        return "plain_frame"
+
+    @staticmethod
+    def _debug_log_only(msg: str) -> None:
+        try:
+            from utils.debug_log import debug_log
+            debug_log("ExportPSDFolderService", msg)
+        except Exception:
+            pass
 
     def _build_fast_scratch_alt_shrink_jsx(
         self,
@@ -505,16 +708,17 @@ class ExportPSDFolderService:
             layer.name = "measure_" + spec.id;
             var ti = layer.textItem;
             ti.kind = TextType.PARAGRAPHTEXT;
+            var coordRatio = 72.0 / scratch.resolution;
             ti.position = [new UnitValue(spec.x, "px"), new UnitValue(y, "px")];
-            ti.width = new UnitValue(spec.w, "px");
-            ti.height = new UnitValue(h, "px");
-            ti.size = new UnitValue(spec.fontSize * (72.0 / scratch.resolution), "pt");
+            ti.width = new UnitValue(spec.w * coordRatio, "pt");
+            ti.height = new UnitValue(h * coordRatio, "pt");
+            ti.size = new UnitValue(spec.fontSize, "pt");
             try {{ ti.font = spec.fontName; }} catch(e) {{}}
             ti.contents = spec.text;
             ti.justification = spec.justification;
             if (spec.leading !== null && spec.leading > 0) {{
                 ti.autoLeading = false;
-                ti.leading = new UnitValue(spec.leading * (72.0 / scratch.resolution), "pt");
+                ti.leading = new UnitValue(spec.leading, "pt");
             }} else {{
                 ti.autoLeading = true;
             }}
@@ -556,6 +760,43 @@ class ExportPSDFolderService:
             var inkH = Math.max(1.0, b.bottom - b.top);
             var newH = Math.min(spec.h, Math.ceil(inkH + margin));
             var newY = spec.y + (spec.h - newH) / 2.0;
+            var refinedH = newH;
+            var scratchFrameY = scratchY + (spec.h - newH) / 2.0;
+            for (var refinePass = 0; refinePass < 4; refinePass++) {{
+                var refineLayer = null;
+                try {{
+                    refineLayer = makeTextLayer(spec, scratchFrameY, newH);
+                    var refinedBounds = measureRasterBounds(refineLayer);
+                    var bottomGap = (scratchFrameY + newH) - refinedBounds.bottom;
+                    var extraShrink = Math.max(0.0, bottomGap - margin);
+                    if (extraShrink < 0.25) {{
+                        break;
+                    }}
+                    var oldH = newH;
+                    var oldScratchFrameY = scratchFrameY;
+                    var oldRasterH = Math.max(1.0, refinedBounds.bottom - refinedBounds.top);
+                    scratchFrameY += extraShrink / 2.0;
+                    newH -= extraShrink;
+                    if (newH < Math.max(1.0, oldRasterH * 0.75)) {{
+                        newH = oldH;
+                        scratchFrameY = oldScratchFrameY;
+                        break;
+                    }}
+                    var verifyLayer = makeTextLayer(spec, scratchFrameY, newH);
+                    var verifyBounds = measureRasterBounds(verifyLayer);
+                    try {{ verifyLayer.remove(); }} catch(e) {{}}
+                    var verifyRasterH = Math.max(1.0, verifyBounds.bottom - verifyBounds.top);
+                    if (verifyRasterH + 0.5 < oldRasterH) {{
+                        newH = oldH;
+                        scratchFrameY = oldScratchFrameY;
+                        break;
+                    }}
+                    refinedH = newH;
+                }} finally {{
+                    try {{ if (refineLayer) refineLayer.remove(); }} catch(e) {{}}
+                }}
+            }}
+            newY = spec.y + (spec.h - newH) / 2.0;
             var shrink = spec.h - newH;
             var valid = (newH > 0 && shrink >= 0);
             rows.push([
@@ -563,6 +804,7 @@ class ExportPSDFolderService:
                 "id=" + spec.id,
                 "newY=" + newY,
                 "newH=" + newH,
+                "refinedH=" + newH,
                 "inkH=" + inkH,
                 "shrink=" + shrink,
                 "valid=" + (valid ? "1" : "0")
@@ -663,7 +905,13 @@ class ExportPSDFolderService:
             parsed[key] = value
         return parsed
 
-    def _typeset_bubble(self, bubble: BubbleData, style: Any, dpi: float):
+    def _typeset_bubble(
+        self,
+        bubble: BubbleData,
+        style: Any,
+        dpi: float,
+        document_size: Optional[Tuple[float, float]] = None,
+    ):
         """
         Выполнить пере-формовку текста для бабла перед экспортом.
         Обеспечивает наличие переносов строк (\n) в text_content.
@@ -717,7 +965,8 @@ class ExportPSDFolderService:
                 font_path=font_path,
                 dpi=dpi,
                 max_font_size=max_size,
-                shape_class=class_name
+                shape_class=class_name,
+                document_size=document_size,
             )
 
             if success and formatted:

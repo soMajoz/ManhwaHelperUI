@@ -19,6 +19,7 @@ from .items import BubbleItem
 from .commands import DeleteBubbleCommand, CreateBubbleCommand
 from utils.image_utils import save_training_crop
 from PIL import Image, ImageQt
+from application.services.tile_manager import TileManager
 
 # Объединённый скан главы может превышать дефолтный лимит PIL (89M px).
 # Канвас работает только с доверенными файлами, поэтому ограничение снимаем.
@@ -44,9 +45,14 @@ class EditorCanvas(QGraphicsView):
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
 
         self.image_item = None
+        self.tile_manager = None
+        self._tile_items = {}
+        self._tiles_suspended = False
+        self._suspend_view_state = None
         self.dimmer_item = None
         self.current_bubbles = []
         self.selected_bubble = None
+        self._deleted_bubble_ids = set()
         self.zoom_factor = 1.15
 
         self.current_image_path = None
@@ -66,6 +72,12 @@ class EditorCanvas(QGraphicsView):
         self._dimmer_timer.setSingleShot(True)
         self._dimmer_timer.setInterval(120)
         self._dimmer_timer.timeout.connect(self._do_refresh_dimmer)
+        self._tile_update_timer = QTimer(self)
+        self._tile_update_timer.setSingleShot(True)
+        self._tile_update_timer.setInterval(40)
+        self._tile_update_timer.timeout.connect(self.update_visible_tiles)
+        self.horizontalScrollBar().valueChanged.connect(lambda _: self._schedule_tile_update())
+        self.verticalScrollBar().valueChanged.connect(lambda _: self._schedule_tile_update())
         
         # ID-based tracking for surgical updates (0xC0000005 Fix)
         # Mapping: {bubble_id: BubbleItem}
@@ -141,7 +153,11 @@ class EditorCanvas(QGraphicsView):
         self.undo_stack.clear()
         self.current_bubbles = []
         self.selected_bubble = None
+        self._deleted_bubble_ids = set()
         self.current_image_path = image_path
+        self.tile_manager = None
+        self._tile_items = {}
+        self._tiles_suspended = False
 
         self.image_item = None
         self.dimmer_item = None
@@ -216,6 +232,134 @@ class EditorCanvas(QGraphicsView):
         self.set_tool(self.current_tool)
         self._reset_view_to_loaded_image(scene_rect)
 
+    def load_tiled_image(self, manifest_path: str, image_path: str = None):
+        """Load a huge chapter image through lazy vertical tiles."""
+        self.scene.clear()
+        self.undo_stack.clear()
+        self.current_bubbles = []
+        self._bubble_items = {}
+        self.selected_bubble = None
+        self._deleted_bubble_ids = set()
+        self.current_image_path = image_path or manifest_path
+        self.image_item = None
+        self.dimmer_item = None
+        self._tile_items = {}
+        self._tiles_suspended = False
+        self.tile_manager = TileManager.load(manifest_path)
+
+        scene_rect = QRectF(0, 0, self.tile_manager.width, self.tile_manager.height)
+        margin = 3000
+        self.scene.setSceneRect(scene_rect.adjusted(-margin, -margin, margin, margin))
+
+        self.dimmer_item = QGraphicsRectItem(scene_rect)
+        self.dimmer_item.setBrush(QBrush(QColor(0, 0, 0, 150)))
+        self.dimmer_item.setPen(QPen(Qt.PenStyle.NoPen))
+        self.dimmer_item.setZValue(5)
+        self.dimmer_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.scene.addItem(self.dimmer_item)
+
+        self.set_tool(self.current_tool)
+        self._reset_view_to_loaded_image(scene_rect)
+        self.update_visible_tiles()
+
+    def _schedule_tile_update(self):
+        if self.tile_manager and not self._tiles_suspended:
+            self._tile_update_timer.start()
+
+    def _viewport_scene_rect_tuple(self):
+        rect = self.mapToScene(self.viewport().rect()).boundingRect()
+        return (rect.x(), rect.y(), rect.width(), rect.height())
+
+    def update_visible_tiles(self):
+        if not self.tile_manager or self._tiles_suspended:
+            return
+        view_scale = max(0.0001, float(self.transform().m11()))
+        view_rect = self._viewport_scene_rect_tuple()
+        required_tiles = self.tile_manager.tiles_for_view(
+            view_rect,
+            view_scale=view_scale,
+            preload_ratio=1.0,
+        )
+        required_keys = {(tile.lod, tile.index) for tile in required_tiles}
+        keep_keys = {
+            (tile.lod, tile.index)
+            for tile in self.tile_manager.tiles_for_view(
+                view_rect,
+                view_scale=view_scale,
+                preload_ratio=2.0,
+            )
+        }
+
+        for key, item in list(self._tile_items.items()):
+            if key not in keep_keys:
+                try:
+                    self.scene.removeItem(item)
+                except Exception:
+                    pass
+                del self._tile_items[key]
+
+        for tile in required_tiles:
+            key = (tile.lod, tile.index)
+            if key in self._tile_items:
+                continue
+            pixmap = QPixmap(tile.path)
+            if pixmap.isNull():
+                continue
+            item = QGraphicsPixmapItem(pixmap)
+            item.setPos(0, tile.global_y_start)
+            if tile.scale > 0:
+                item.setScale(1.0 / tile.scale)
+            item.setZValue(0)
+            self.scene.addItem(item)
+            self._tile_items[key] = item
+
+        self.viewport().update()
+
+    def suspend_tiles(self, reason: str = ""):
+        """Unload all tile pixmaps while heavy operations run."""
+        if not self.tile_manager or self._tiles_suspended:
+            return
+        center = self.mapToScene(self.viewport().rect().center())
+        selected_id = (
+            self.selected_bubble.bubble_data.id
+            if self.selected_bubble is not None and hasattr(self.selected_bubble, "bubble_data")
+            else None
+        )
+        self._suspend_view_state = {
+            "transform": self.transform(),
+            "center": center,
+            "selected_bubble_id": selected_id,
+        }
+        self._tiles_suspended = True
+        self._tile_update_timer.stop()
+        for item in list(self._tile_items.values()):
+            try:
+                self.scene.removeItem(item)
+            except Exception:
+                pass
+        self._tile_items = {}
+        self.viewport().update()
+
+    def resume_tiles(self):
+        """Restore visible tile pixmaps after a heavy operation."""
+        if not self.tile_manager:
+            return
+        self._tiles_suspended = False
+        state = self._suspend_view_state or {}
+        if state.get("transform") is not None:
+            self.setTransform(state["transform"])
+        if state.get("center") is not None:
+            self.centerOn(state["center"])
+        self.update_visible_tiles()
+        selected_id = state.get("selected_bubble_id")
+        if selected_id is not None:
+            for item in self.current_bubbles:
+                if hasattr(item, "bubble_data") and item.bubble_data.id == selected_id:
+                    self.selected_bubble = item
+                    item.setSelected(True)
+                    break
+        self._suspend_view_state = None
+
     def load_preview_from_path(self, image_path: str):
         """
         Fast load of a preview image (no chunking, just display).
@@ -275,7 +419,11 @@ class EditorCanvas(QGraphicsView):
         self.current_bubbles = []
         self._bubble_items = {}
         self.selected_bubble = None
+        self._deleted_bubble_ids = set()
         self.image_item = None
+        self.tile_manager = None
+        self._tile_items = {}
+        self._tiles_suspended = False
         self.dimmer_item = None
         self.current_image_path = None
 
@@ -303,6 +451,7 @@ class EditorCanvas(QGraphicsView):
         self.current_bubbles = []
         self._bubble_items = {}
         self.selected_bubble = None
+        self._deleted_bubble_ids = set()
         
         for item in old_bubbles:
             if not sip.isdeleted(item):
@@ -342,7 +491,11 @@ class EditorCanvas(QGraphicsView):
             pass
             
         current_view_scale = self.transform().m11()
-        new_bubbles_data = {b.id: b for b in bubbles}
+        new_bubbles_data = {
+            b.id: b
+            for b in bubbles
+            if getattr(b, "id", None) not in self._deleted_bubble_ids
+        }
         
         old_ids = set(self._bubble_items.keys())
         new_ids = set(new_bubbles_data.keys())
@@ -354,7 +507,10 @@ class EditorCanvas(QGraphicsView):
             if item in self.current_bubbles:
                 self.current_bubbles.remove(item)
             if not sip.isdeleted(item):
+                self.invalidate_item_region(item, force_repaint=True)
+                self.prepare_item_for_removal(item)
                 self.scene.removeItem(item)
+                self.invalidate_item_region(item, force_repaint=True)
             # Python GC удалит объект item
             
         # 2. Обновление (те, что остались)
@@ -379,7 +535,69 @@ class EditorCanvas(QGraphicsView):
         self.refresh_dimmer_state(immediate=True)
         
         if file_debug_log:
-            file_debug_log("Canvas.sync_bubbles", f"Sync: -{len(removed_ids)} ~{len(updated_ids)} +{len(added_ids)}")
+            skipped = len({getattr(b, "id", None) for b in bubbles} & self._deleted_bubble_ids)
+            file_debug_log(
+                "Canvas.sync_bubbles",
+                f"Sync: -{len(removed_ids)} ~{len(updated_ids)} +{len(added_ids)} skipped_deleted={skipped}"
+            )
+
+    def _mark_bubble_deleted(self, bubble_id):
+        if bubble_id is not None:
+            self._deleted_bubble_ids.add(bubble_id)
+
+    def _unmark_bubble_deleted(self, bubble_id):
+        if bubble_id is not None:
+            self._deleted_bubble_ids.discard(bubble_id)
+
+    def clear_deleted_bubble_tombstones(self):
+        self._deleted_bubble_ids.clear()
+
+    def item_scene_update_rect(self, item) -> QRectF:
+        try:
+            local_rect = item.boundingRect().united(item.childrenBoundingRect())
+            scene_rect = item.mapRectToScene(local_rect)
+        except Exception:
+            try:
+                scene_rect = item.sceneBoundingRect()
+            except Exception:
+                scene_rect = QRectF()
+        scale = max(0.01, float(self.transform().m11()))
+        padding = max(64.0, 32.0 / scale)
+        return scene_rect.adjusted(-padding, -padding, padding, padding)
+
+    def invalidate_item_region(self, item, force_repaint: bool = False):
+        rect = self.item_scene_update_rect(item)
+        if rect.isNull() or rect.isEmpty():
+            return
+        try:
+            self.scene.invalidate(rect, QGraphicsScene.SceneLayer.AllLayers)
+        except Exception:
+            self.scene.invalidate(rect)
+        self.scene.update(rect)
+        view_rect = self.mapFromScene(rect).boundingRect().adjusted(-8, -8, 8, 8)
+        self.viewport().update(view_rect)
+        if force_repaint:
+            self.scene.update()
+            self.viewport().update()
+            self.viewport().repaint()
+
+    def prepare_item_for_removal(self, item):
+        try:
+            item.set_editing(False)
+            item.setSelected(False)
+            self.scene.clearSelection()
+            item.setAcceptHoverEvents(False)
+            item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            item.setGraphicsEffect(None)
+            item.setVisible(False)
+            if hasattr(item, "label_item"):
+                item.label_item.setVisible(False)
+                item.label_item.setGraphicsEffect(None)
+            if hasattr(item, "handles"):
+                for handle in item.handles.values():
+                    handle.setVisible(False)
+        except Exception:
+            pass
 
     def add_boxes(self, bubbles):
         """
@@ -461,12 +679,20 @@ class EditorCanvas(QGraphicsView):
                 if self.current_image_path and os.path.exists(self.current_image_path):
                     saver = get_dataset_saver()
                     orig_name = os.path.splitext(os.path.basename(self.current_image_path))[0]
-                    saver.save_detection_from_path_async(
-                        self.current_image_path,
-                        item.bubble_data,
-                        orig_name,
-                        reason="context_menu_delete",
-                    )
+                    if self.tile_manager is not None:
+                        saver.save_detection_from_tile_manager_async(
+                            self.tile_manager,
+                            item.bubble_data,
+                            orig_name,
+                            reason="context_menu_delete",
+                        )
+                    else:
+                        saver.save_detection_from_path_async(
+                            self.current_image_path,
+                            item.bubble_data,
+                            orig_name,
+                            reason="context_menu_delete",
+                        )
                     print(f"[Canvas] Queued deleted detection {item.bubble_data.id} for dataset save")
                     if debug_log is not None:
                         try:
@@ -492,18 +718,18 @@ class EditorCanvas(QGraphicsView):
             
             if hasattr(item, 'bubble_data'):
                 bid = item.bubble_data.id
+                self._mark_bubble_deleted(bid)
                 if bid in self._bubble_items:
                     del self._bubble_items[bid]
             
             # Инвалидируем область до удаления (пока item ещё в сцене), чтобы убрать «призрак» при зуме
             try:
-                r = item.mapRectToScene(item.rect())
-                self.scene.invalidate(r)
+                self.invalidate_item_region(item, force_repaint=True)
             except Exception:
                 pass
-            item.set_editing(False)
-            item.setSelected(False)
+            self.prepare_item_for_removal(item)
             self.scene.removeItem(item)
+            self.invalidate_item_region(item, force_repaint=True)
             
             if self.selected_bubble == item:
                 self.selected_bubble = None
@@ -515,7 +741,7 @@ class EditorCanvas(QGraphicsView):
                 if bubble_id is not None:
                     self.on_bubble_deleted_callback(bubble_id)
             
-            self.refresh_dimmer_state()
+            self.refresh_dimmer_state(immediate=True)
             self.scene.update()
             self.viewport().update()
 
@@ -764,6 +990,7 @@ class EditorCanvas(QGraphicsView):
                 if not sip.isdeleted(bubble):
                     bubble.update_label_scale(new_scale)
             # Принудительная перерисовка после зума, чтобы не оставалось артефактов удалённых детекций
+            self.update_visible_tiles()
             self.viewport().update()
 
             if file_debug_log is not None:
@@ -794,3 +1021,9 @@ class EditorCanvas(QGraphicsView):
                     )
                 except Exception:
                     pass
+
+        self._schedule_tile_update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_tile_update()

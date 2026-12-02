@@ -1,19 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
 
-
-OUTPUT_ROOT = Path(r"D:\detect_bubble_dataset")
-LABEL_STUDIO_ROOT = OUTPUT_ROOT / "label_studio"
-DATASET_ROOT = OUTPUT_ROOT / "main_detection_expanded"
-COCO_PATH = DATASET_ROOT / "_annotations.coco.json"
-LABEL_STUDIO_DOC_ROOT = OUTPUT_ROOT
-TRAIN_SPLIT_PATH = DATASET_ROOT / "splits" / "train.txt"
-VAL_SPLIT_PATH = DATASET_ROOT / "splits" / "val.txt"
-LABEL_STUDIO_HOST = "http://localhost:8080"
 
 CLASS_NAMES = [
     "background",
@@ -46,9 +38,52 @@ CLASS_COLORS = {
 }
 
 
-def local_file_url(path: Path) -> str:
-    relative = path.relative_to(LABEL_STUDIO_DOC_ROOT).as_posix()
-    return f"{LABEL_STUDIO_HOST}/data/local-files/?d={quote(relative, safe='/')}"
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Export a detection COCO dataset into Label Studio tasks/config.")
+    parser.add_argument(
+        "--dataset-root",
+        type=Path,
+        required=True,
+        help="Dataset root that contains _annotations.coco.json and either images/ or train|val/images layout.",
+    )
+    parser.add_argument(
+        "--label-studio-root",
+        type=Path,
+        default=Path(r"D:\detect_bubble_dataset\label_studio"),
+        help="Output folder for Label Studio JSON/XML files.",
+    )
+    parser.add_argument(
+        "--doc-root",
+        type=Path,
+        default=Path(r"D:\detect_bubble_dataset"),
+        help="Label Studio LOCAL_FILES_DOCUMENT_ROOT.",
+    )
+    parser.add_argument(
+        "--host",
+        default="http://localhost:8080",
+        help="Host prefix used in local-files image URLs.",
+    )
+    parser.add_argument(
+        "--prefix",
+        default="expanded_detection_v2",
+        help="Prefix for generated files, e.g. expanded_detection_v2 -> tasks_expanded_detection_v2.json",
+    )
+    parser.add_argument(
+        "--header",
+        default="Expanded bubble detection dataset",
+        help="Human-facing header inside Label Studio config.",
+    )
+    parser.add_argument(
+        "--info",
+        default="Review and correct boxes for the expanded detection dataset.",
+        help="Human-facing info text inside Label Studio config.",
+    )
+    return parser.parse_args()
+
+
+def local_file_url(path: Path, doc_root: Path, host: str) -> str:
+    relative = path.relative_to(doc_root).as_posix()
+    return f"{host}/data/local-files/?d={quote(relative, safe='/')}"
 
 
 def rect_result(
@@ -82,45 +117,72 @@ def write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def write_readme(summary: dict[str, int]) -> None:
-    content = f"""# Label Studio imports
+def write_readme(path: Path, dataset_root: Path, summary: dict[str, int], config_name: str, tasks_name: str) -> None:
+    content = f"""# Label Studio import
 
-## Detection config
-- Use: `D:\\detect_bubble_dataset\\label_studio\\project_config_detection.xml`
+## Config
+- `{path.parent / config_name}`
 
-## Expanded detection project
-- All tasks: `D:\\detect_bubble_dataset\\label_studio\\tasks_detection_expanded.json`
-- Train only: `D:\\detect_bubble_dataset\\label_studio\\tasks_detection_expanded_train.json`
-- Val only: `D:\\detect_bubble_dataset\\label_studio\\tasks_detection_expanded_val.json`
+## Tasks
+- `{path.parent / tasks_name}`
 
-## Dataset summary
-- Images: {summary['images']}
-- Annotations: {summary['annotations']}
-- Train images: {summary['train_images']}
-- Val images: {summary['val_images']}
-
-## Notes
-- Tasks are generated from `D:\\detect_bubble_dataset\\main_detection_expanded\\_annotations.coco.json`
-- Images are loaded from `D:\\detect_bubble_dataset\\main_detection_expanded\\images`
-- Predictions are preloaded as rectangle boxes for review/correction
+## Dataset
+- root: `{dataset_root}`
+- images: {summary['images']}
+- annotations: {summary['annotations']}
+- train images: {summary['train_images']}
+- val images: {summary['val_images']}
 """
-    (LABEL_STUDIO_ROOT / "README_expanded_detection.md").write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
 
 
 def main() -> None:
-    coco = json.loads(COCO_PATH.read_text(encoding="utf-8"))
+    args = parse_args()
+    dataset_root = args.dataset_root.resolve()
+    label_studio_root = args.label_studio_root.resolve()
+    doc_root = args.doc_root.resolve()
+    coco_path = dataset_root / "_annotations.coco.json"
+    train_split_path = dataset_root / "splits" / "train.txt"
+    val_split_path = dataset_root / "splits" / "val.txt"
+    flat_images_dir = dataset_root / "images"
+    train_images_dir = dataset_root / "train" / "images"
+    val_images_dir = dataset_root / "val" / "images"
+
+    if not coco_path.exists():
+        raise FileNotFoundError(f"COCO not found: {coco_path}")
+    label_studio_root.mkdir(parents=True, exist_ok=True)
+
+    coco = json.loads(coco_path.read_text(encoding="utf-8"))
     images = {image["id"]: image for image in coco["images"]}
     annotations_by_image: dict[int, list[dict]] = defaultdict(list)
-    train_files = {
-        Path(line.strip()).name
-        for line in TRAIN_SPLIT_PATH.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    }
-    val_files = {
-        Path(line.strip()).name
-        for line in VAL_SPLIT_PATH.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    }
+    image_path_by_name: dict[str, Path] = {}
+    if flat_images_dir.exists():
+        image_path_by_name.update({path.name: path for path in flat_images_dir.iterdir() if path.is_file()})
+    if train_images_dir.exists():
+        image_path_by_name.update({path.name: path for path in train_images_dir.iterdir() if path.is_file()})
+    if val_images_dir.exists():
+        image_path_by_name.update({path.name: path for path in val_images_dir.iterdir() if path.is_file()})
+
+    if train_split_path.exists() and val_split_path.exists():
+        train_files = {
+            Path(line.strip()).name
+            for line in train_split_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+        val_files = {
+            Path(line.strip()).name
+            for line in val_split_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+    elif train_images_dir.exists() and val_images_dir.exists():
+        train_files = {path.name for path in train_images_dir.iterdir() if path.is_file()}
+        val_files = {path.name for path in val_images_dir.iterdir() if path.is_file()}
+    else:
+        raise FileNotFoundError(
+            "Could not infer train/val split. Expected either splits/train.txt + splits/val.txt "
+            f"or train/images + val/images under {dataset_root}"
+        )
+
     for ann in coco["annotations"]:
         annotations_by_image[ann["image_id"]].append(ann)
 
@@ -132,7 +194,10 @@ def main() -> None:
         image = images[image_id]
         width = int(image["width"])
         height = int(image["height"])
-        image_path = DATASET_ROOT / "images" / image["file_name"]
+        file_name = Path(str(image["file_name"])).name
+        if file_name not in image_path_by_name:
+            raise FileNotFoundError(f"Image not found on disk for COCO entry: {image['file_name']}")
+        image_path = image_path_by_name[file_name]
         results = []
         for ann in annotations_by_image.get(image_id, []):
             class_name = CLASS_NAMES[int(ann["category_id"])]
@@ -141,43 +206,50 @@ def main() -> None:
 
         task = {
             "data": {
-                "image": local_file_url(image_path),
-                "source": "main_detection_expanded",
-                "split": "val" if image["file_name"] in val_files else "train",
+                "image": local_file_url(image_path, doc_root, args.host),
+                "source": dataset_root.name,
+                "split": "val" if file_name in val_files else "train",
                 "sha256": image.get("sha256"),
             },
             "predictions": [
                 {
-                    "model_version": "expanded-detection-import",
+                    "model_version": f"{dataset_root.name}-import",
                     "score": 1.0,
                     "result": results,
                 }
             ],
         }
         tasks_all.append(task)
-        if image["file_name"] in val_files:
+        if file_name in val_files:
             tasks_val.append(task)
         else:
             tasks_train.append(task)
 
-    write_json(LABEL_STUDIO_ROOT / "tasks_detection_expanded.json", tasks_all)
-    write_json(LABEL_STUDIO_ROOT / "tasks_detection_expanded_train.json", tasks_train)
-    write_json(LABEL_STUDIO_ROOT / "tasks_detection_expanded_val.json", tasks_val)
+    prefix = args.prefix
+    tasks_name = f"tasks_{prefix}.json"
+    tasks_train_name = f"tasks_{prefix}_train.json"
+    tasks_val_name = f"tasks_{prefix}_val.json"
+    config_name = f"project_config_{prefix}.xml"
+    readme_name = f"README_{prefix}.md"
+
+    write_json(label_studio_root / tasks_name, tasks_all)
+    write_json(label_studio_root / tasks_train_name, tasks_train)
+    write_json(label_studio_root / tasks_val_name, tasks_val)
 
     rect_labels = "\n".join(
         f'    <Label value="{name}" background="{CLASS_COLORS[name]}"/>'
         for name in CLASS_NAMES
     )
     config = f"""<View>
-  <Header value="Expanded bubble detection dataset"/>
-  <Text name="info" value="Review and correct boxes for the expanded detection dataset."/>
+  <Header value="{args.header}"/>
+  <Text name="info" value="{args.info}"/>
   <Image name="image" value="$image" zoom="true" rotateControl="true"/>
   <RectangleLabels name="bbox" toName="image" showInline="true">
 {rect_labels}
   </RectangleLabels>
 </View>
 """
-    (LABEL_STUDIO_ROOT / "project_config_detection_expanded.xml").write_text(config, encoding="utf-8")
+    (label_studio_root / config_name).write_text(config, encoding="utf-8")
 
     summary = {
         "images": len(tasks_all),
@@ -185,8 +257,13 @@ def main() -> None:
         "train_images": len(tasks_train),
         "val_images": len(tasks_val),
     }
-    write_readme(summary)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    write_readme(label_studio_root / readme_name, dataset_root, summary, config_name, tasks_name)
+    print(json.dumps({
+        "dataset_root": str(dataset_root),
+        "tasks": tasks_name,
+        "config": config_name,
+        **summary,
+    }, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from dataclasses import asdict, dataclass
 from typing import Optional
 
@@ -137,10 +138,18 @@ class SettingsDialog(QDialog):
     settings_changed = pyqtSignal(object)
     open_style_calibration_requested = pyqtSignal()
     open_redakt_filters_requested = pyqtSignal()
+    run_collision_calibration_requested = pyqtSignal()
 
-    def __init__(self, settings: Optional[AppSettings] = None, parent=None):
+    def __init__(
+        self,
+        settings: Optional[AppSettings] = None,
+        parent=None,
+        *,
+        collision_root: str | Path | None = None,
+    ):
         super().__init__(parent)
         self.settings = settings or AppSettings.load()
+        self._collision_root = Path(collision_root) if collision_root else None
         self.setWindowTitle("Settings")
         self.setMinimumSize(680, 460)
         self._setup_ui()
@@ -264,8 +273,53 @@ class SettingsDialog(QDialog):
         group_layout.addRow("Hide logo classes:", self.chk_filter_logos)
 
         page_layout.addWidget(group)
+
+        collision_group = QGroupBox("Alt-drag collision profiles")
+        collision_layout = QVBoxLayout(collision_group)
+        self.collision_queue_status = QLabel()
+        self.btn_run_collision_calibration = QPushButton("Train queued profiles")
+        self.btn_run_collision_calibration.clicked.connect(self.run_collision_calibration_requested.emit)
+        collision_layout.addWidget(self.collision_queue_status)
+        collision_layout.addWidget(self.btn_run_collision_calibration)
+        page_layout.addWidget(collision_group)
+        self.refresh_collision_queue_status()
+
         page_layout.addStretch()
         self.pages.addWidget(page)
+
+    def refresh_collision_queue_status(self, message: Optional[str] = None) -> None:
+        """Show the queue state without starting Photoshop implicitly."""
+        if self._collision_root is None:
+            self.collision_queue_status.setText("Open a PSD Folder project to train collision profiles.")
+            self.btn_run_collision_calibration.setEnabled(False)
+            return
+        requests = tuple((self._collision_root / "requests").glob("*.json"))
+        pending = len(requests)
+        ready = 0
+        try:
+            from experiments.offline_exact_paragraph_run_calibration_queue import promotion_status
+
+            ready = sum(
+                bool(promotion_status(self._collision_root / "runs" / request.stem / "promotion.json").get("eligible"))
+                for request in requests
+            )
+            pending -= ready
+        except Exception:
+            # The button remains usable if an old or partially written run
+            # cannot yet be inspected.
+            pass
+        self.collision_queue_status.setText(
+            message or f"Queued exact profiles: {pending}; ready: {ready}"
+        )
+        self.btn_run_collision_calibration.setEnabled(True)
+
+    def set_collision_calibration_running(self, running: bool, message: Optional[str] = None) -> None:
+        self.btn_run_collision_calibration.setEnabled(not running and self._collision_root is not None)
+        self.btn_run_collision_calibration.setText(
+            "Training collision profiles..." if running else "Train queued profiles"
+        )
+        if message:
+            self.collision_queue_status.setText(message)
 
     def _create_bubble_mask_page(self) -> None:
         self.category_list.addItem(QListWidgetItem("Bubble Mask"))

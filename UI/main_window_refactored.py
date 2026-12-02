@@ -9,6 +9,8 @@ MainWindow (REFACTORED) - Тонкий UI слой с DI
 - Делегирование логики в ViewModel
 """
 
+from pathlib import Path
+
 from PyQt6.QtWidgets import QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QInputDialog, QFileDialog, QLabel
 from PyQt6.QtCore import QSettings, QEvent, Qt, QPoint, QUrl
 from PyQt6 import sip
@@ -18,7 +20,12 @@ from UI.components import ToolbarWidget, TopControlsWidget
 from UI.components.redakt_panel_widget import RedaktPanelWidget, TAB_STRIP_WIDTH, PANEL_CONTENT_WIDTH
 from UI.components.redakt_connector_overlay import RedaktConnectorOverlay
 from UI.components.document_tab_bar import DocumentTabBar
-from UI.workers import FormTextWorker, StyleDetectionWorker, BubbleMaskWorker
+from UI.workers import (
+    BubbleMaskWorker,
+    CollisionCalibrationWorker,
+    FormTextWorker,
+    StyleDetectionWorker,
+)
 from UI.canvas import EditorCanvas
 from UI.canvas.enums import AppMode
 from UI.viewmodels import MainViewModel
@@ -95,6 +102,7 @@ class MainWindowRefactored(QMainWindow):
         self._setup_ui()
         self._form_text_worker = None
         self._bubble_mask_worker = None
+        self._pending_session_viewport_state = None
         self._connect_signals()
         # Paste Redakt доступен только при загруженном редакте; vector — только если установлен sentence-transformers
         self._update_paste_redakt_vector_button()
@@ -194,6 +202,13 @@ class MainWindowRefactored(QMainWindow):
             "QStatusBar { background: #252525; color: #C0C0C0; border-top: 1px solid #1A1A1A; }"
             "QStatusBar::item { border: none; }"
         )
+
+    def closeEvent(self, event):
+        try:
+            self.viewmodel.save_current_session(autosave=True)
+        except Exception as error:
+            print(f"[MainWindow] Session autosave on close failed: {error}")
+        super().closeEvent(event)
     
     def _setup_ui(self):
         """
@@ -355,6 +370,7 @@ class MainWindowRefactored(QMainWindow):
         # FIX (0xC0000005): регистрируем callback для удаления невалидных баблов с canvas
         # из главного потока по завершении OCR (вместо вызова из worker-потока).
         self.viewmodel._canvas_remove_callback = self.canvas.remove_bubble_by_id
+        self.viewmodel._viewport_state_provider = self._get_canvas_viewport_state
 
     
     # ========================================
@@ -364,6 +380,55 @@ class MainWindowRefactored(QMainWindow):
     def _on_tool_changed(self, tool_mode):
         """Смена инструмента"""
         self.canvas.set_tool(tool_mode)
+
+    def _get_canvas_viewport_state(self) -> dict:
+        center = self.canvas.mapToScene(self.canvas.viewport().rect().center())
+        selected_id = (
+            self.canvas.selected_bubble.bubble_data.id
+            if getattr(self.canvas, "selected_bubble", None) is not None
+            and hasattr(self.canvas.selected_bubble, "bubble_data")
+            else None
+        )
+        return {
+            "scale": float(self.canvas.transform().m11()),
+            "center": [float(center.x()), float(center.y())],
+            "selected_bubble_id": selected_id,
+        }
+
+    def _apply_canvas_viewport_state(self, state: dict, restore_selection: bool = False) -> None:
+        if not state:
+            return
+        try:
+            scale = float(state.get("scale") or 0.0)
+            if scale > 0:
+                self.canvas.resetTransform()
+                self.canvas.scale(scale, scale)
+                for bubble in getattr(self.canvas, "current_bubbles", []):
+                    if not sip.isdeleted(bubble):
+                        bubble.update_label_scale(scale)
+
+            center = state.get("center")
+            if isinstance(center, (list, tuple)) and len(center) >= 2:
+                self.canvas.centerOn(float(center[0]), float(center[1]))
+
+            if restore_selection:
+                selected_id = state.get("selected_bubble_id")
+                if selected_id is not None:
+                    self.canvas.clear_current_selection()
+                    for bubble in getattr(self.canvas, "current_bubbles", []):
+                        if (
+                            not sip.isdeleted(bubble)
+                            and hasattr(bubble, "bubble_data")
+                            and bubble.bubble_data.id == selected_id
+                        ):
+                            bubble.setSelected(True)
+                            self.canvas.selected_bubble = bubble
+                            break
+
+            self.canvas.update_visible_tiles()
+            self.canvas.viewport().update()
+        except Exception as error:
+            print(f"[MainWindow] Failed to restore viewport state: {error}")
     
     def _on_undo(self):
         """Undo действие"""
@@ -386,10 +451,16 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_app_mode_toggle(self, mode: AppMode):
         """Переключение режима приложения (PS ↔ PSD Folder)."""
+        was_folder_mode = self.viewmodel.app_mode == AppMode.PSD_FOLDER
         self.viewmodel.set_app_mode(mode)
         self.top_controls.set_app_mode(mode)
 
         in_folder_mode = (mode == AppMode.PSD_FOLDER)
+        if was_folder_mode and not in_folder_mode:
+            self.viewmodel.close_current_session(autosave=True)
+            self.canvas.clear_canvas()
+            self._pending_session_viewport_state = None
+
         # Вкладки документов Photoshop не нужны в режиме папки
         self.tab_bar.setVisible(not in_folder_mode)
 
@@ -427,10 +498,17 @@ class MainWindowRefactored(QMainWindow):
         """Папка PSD загружена — показать объединённый скан в канвасе."""
         self.top_controls.set_load_psd_folder_enabled(True)
         self.top_controls.set_scan_folder_enabled(True)
-        self.canvas.load_image(combined_png_path)
+        service = self.viewmodel._psd_folder_service
+        tile_manifest = getattr(service, "tile_manifest_path", None) if service else None
+        if tile_manifest:
+            self.canvas.load_tiled_image(tile_manifest, image_path=combined_png_path)
+        else:
+            self.canvas.load_image(combined_png_path)
+        self._pending_session_viewport_state = self.viewmodel.get_restored_viewport_state()
+        self._apply_canvas_viewport_state(self._pending_session_viewport_state, restore_selection=False)
         pages_count = (
-            len(self.viewmodel._psd_folder_service.pages)
-            if self.viewmodel._psd_folder_service
+            len(service.pages)
+            if service
             else 0
         )
         self._show_status(
@@ -447,6 +525,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_psd_folder_export_finished(self, count: int):
         """Экспорт в PSD-файлы завершён."""
+        self.canvas.resume_tiles()
         show_notification(
             self,
             "PSD Export Complete",
@@ -506,12 +585,64 @@ class MainWindowRefactored(QMainWindow):
 
     def _open_settings(self):
         """Открыть диалог настроек приложения."""
-        dlg = SettingsDialog(self._app_settings, parent=self)
+        collision_root = None
+        folder_service = getattr(self.viewmodel, "_psd_folder_service", None)
+        folder_path = getattr(folder_service, "folder_path", None) if folder_service else None
+        if folder_path:
+            from application.services.exact_text_collision_service import collision_storage_root
+            collision_root = collision_storage_root(folder_path)
+        dlg = SettingsDialog(self._app_settings, parent=self, collision_root=collision_root)
         dlg.settings_changed.connect(self._on_settings_changed)
         dlg.open_style_calibration_requested.connect(self._open_style_calibration_from_settings)
         dlg.open_redakt_filters_requested.connect(self._open_redakt_filters)
+        dlg.run_collision_calibration_requested.connect(
+            lambda: self._start_collision_calibration(collision_root, dlg)
+        )
         dlg.exec()
         dlg.deleteLater()
+
+    def _start_collision_calibration(self, collision_root, dialog: SettingsDialog) -> None:
+        """Run explicitly requested offline Photoshop calibration for this folder."""
+        if not collision_root:
+            dialog.refresh_collision_queue_status("Open a PSD Folder project first.")
+            return
+        active = getattr(self, "_collision_calibration_worker", None)
+        if active is not None and active.isRunning():
+            dialog.set_collision_calibration_running(True, "Collision profile training is already running.")
+            return
+        worker = CollisionCalibrationWorker(collision_root)
+        self._collision_calibration_worker = worker
+        dialog.set_collision_calibration_running(True, "Starting offline Photoshop calibration...")
+        worker.progress.connect(lambda message: self._on_collision_calibration_progress(dialog, message))
+        worker.completed.connect(lambda result: self._on_collision_calibration_completed(dialog, result))
+        worker.error.connect(lambda error: self._on_collision_calibration_error(dialog, error))
+        worker.finished.connect(lambda: setattr(self, "_collision_calibration_worker", None))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @staticmethod
+    def _settings_dialog_is_alive(dialog: SettingsDialog) -> bool:
+        return dialog is not None and not sip.isdeleted(dialog)
+
+    def _on_collision_calibration_progress(self, dialog: SettingsDialog, message: str) -> None:
+        if self._settings_dialog_is_alive(dialog):
+            dialog.set_collision_calibration_running(True, message)
+
+    def _on_collision_calibration_completed(self, dialog: SettingsDialog, result: dict) -> None:
+        if self._settings_dialog_is_alive(dialog):
+            dialog.set_collision_calibration_running(False)
+            dialog.refresh_collision_queue_status(
+                "Training complete: "
+                f"{result.get('promoted', 0)} promoted, "
+                f"{result.get('already_promoted', 0)} already ready."
+            )
+        self._show_status("Collision profile training complete", 4000)
+
+    def _on_collision_calibration_error(self, dialog: SettingsDialog, error: str) -> None:
+        if self._settings_dialog_is_alive(dialog):
+            dialog.set_collision_calibration_running(False)
+            dialog.refresh_collision_queue_status(f"Training failed: {error}")
+        self._show_status("Collision profile training failed", 4000)
 
     def _open_style_calibration_from_settings(self):
         """Открыть Style Calibration из диалога настроек (вкладка Разработчик)."""
@@ -550,7 +681,7 @@ class MainWindowRefactored(QMainWindow):
             self.redakt_panel.set_erase_modifier(seq_str)
 
     def _on_detect_styles_requested(self):
-        """Запрос анализа стилей (YOLO-seg) — запуск в фоне."""
+        """Запрос семантического анализа стилей — запуск в фоне."""
         if not self.canvas.current_bubbles:
             show_notification(self, "Info", "No bubbles to analyze", LEVEL_INFO)
             return
@@ -561,7 +692,8 @@ class MainWindowRefactored(QMainWindow):
             return
 
         self.top_controls.set_styles_enabled(False)
-        self.statusBar().showMessage("Analyzing styles (YOLO-seg)...", 3000)
+        self.canvas.suspend_tiles("Style Detection")
+        self.statusBar().showMessage("Analyzing text and effect styles...", 3000)
 
         self._style_worker = StyleDetectionWorker(
             img_path,
@@ -577,12 +709,25 @@ class MainWindowRefactored(QMainWindow):
         self.statusBar().showMessage(f"Style Detection: {current}/{total}...", 1000)
 
     def _on_style_finished(self, analyzed_count: int):
+        self.canvas.resume_tiles()
         self.top_controls.set_styles_enabled(True)
-        self.statusBar().showMessage(f"Style Detection: {analyzed_count} bubbles done", 5000)
+        backend = getattr(self._style_worker, "detector_backend", "unknown")
+        warning = getattr(self._style_worker, "detector_warning", "")
+        if warning:
+            self.statusBar().showMessage(
+                f"Style Detection: {analyzed_count} bubbles done ({backend}; {warning})",
+                8000,
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Style Detection: {analyzed_count} bubbles done ({backend})",
+                5000,
+            )
         self.canvas.update()
         play_action_sound("styles_done")
 
     def _on_style_error(self, msg: str):
+        self.canvas.resume_tiles()
         self.top_controls.set_styles_enabled(True)
         self._show_status(f"Style Detection failed: {msg}", 5000)
         show_notification(self, "Error", f"Style Detection failed: {msg}", LEVEL_WARNING)
@@ -607,6 +752,7 @@ class MainWindowRefactored(QMainWindow):
             return
 
         self.top_controls.set_build_mask_enabled(False)
+        self.canvas.suspend_tiles("Build Mask")
         self._show_status(
             f"Building masks for {len(target_items)} bubble(s)...",
             0,
@@ -616,6 +762,7 @@ class MainWindowRefactored(QMainWindow):
             image_path=image_path,
             bubbles=[item.bubble_data for item in target_items],
             settings=self._app_settings,
+            tile_manager=getattr(self.canvas, "tile_manager", None),
         )
         worker = self._bubble_mask_worker
         worker.progress.connect(self._on_build_mask_progress)
@@ -638,6 +785,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_build_mask_finished(self, updated_count: int, failed_count: int, items, results):
         self.viewmodel.resume_photoshop_polling("Build Mask")
+        self.canvas.resume_tiles()
         self.top_controls.set_build_mask_enabled(True)
         results_by_id = {
             result.get("id"): result
@@ -664,6 +812,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_build_mask_error(self, msg: str):
         self.viewmodel.resume_photoshop_polling("Build Mask")
+        self.canvas.resume_tiles()
         self.top_controls.set_build_mask_enabled(True)
         self._show_status(f"Build Mask failed: {msg}", 5000)
         show_notification(self, "Error", f"Build Mask failed: {msg}", LEVEL_WARNING)
@@ -918,11 +1067,23 @@ class MainWindowRefactored(QMainWindow):
         if not img_path or not __import__("os").path.exists(img_path):
             show_notification(self, "Ошибка", "Нет изображения для распознавания.", LEVEL_WARNING)
             return
-        full_img = cv2.imread(img_path)
-        if full_img is None:
+        tile_manager = getattr(self.canvas, "tile_manager", None)
+        full_img = None if tile_manager is not None else cv2.imread(img_path)
+        if full_img is None and tile_manager is None:
             show_notification(self, "Ошибка", "Не удалось загрузить изображение.", LEVEL_WARNING)
             return
         x, y, w, h = int(bubble.x), int(bubble.y), int(bubble.w), int(bubble.h)
+        if tile_manager is not None:
+            crop_rgb = tile_manager.read_crop((x, y, w, h))
+            if crop_rgb.size == 0:
+                return
+            crop = cv2.cvtColor(crop_rgb, cv2.COLOR_RGB2BGR)
+            self._show_status("Распознавание...")
+            result = self.viewmodel.run_ocr_on_bubble(bubble, crop)
+            self._show_status("Распознавание завершено." if result else "Текст не распознан.")
+            if result:
+                self._refresh_redakt_panel()
+            return
         x1, y1 = max(0, x), max(0, y)
         x2 = min(full_img.shape[1], x + w)
         y2 = min(full_img.shape[0], y + h)
@@ -1147,6 +1308,7 @@ class MainWindowRefactored(QMainWindow):
         
         # Sync and get IDs
         bubble_ids = self._sync_canvas_to_repo()
+        self.canvas.suspend_tiles("Export")
         
         # Запуск процесса экспорта
         # Pass IDs explicitly to ensure we export exactly what we see
@@ -1163,14 +1325,37 @@ class MainWindowRefactored(QMainWindow):
             return
         preset_name = self.top_controls.combo_presets.currentText() or "Default"
         try:
+            self.canvas.suspend_tiles("Form Text")
             # Prepare bubbles (reset to original/redakt text) to avoid layering
             self.viewmodel.prepare_bubbles_for_forming(list(bubbles))
+
+            # Form Text uses the same local exact-mask contract as export.
+            # The profile storage is scoped to the PSD folder when present, so
+            # it cannot accidentally reuse calibration from a different source.
+            document_size = None
+            tile_manager = getattr(self.canvas, "tile_manager", None)
+            if tile_manager is not None:
+                document_size = (int(tile_manager.width), int(tile_manager.height))
+            elif getattr(self.canvas, "image_item", None) is not None:
+                rect = self.canvas.image_item.boundingRect()
+                document_size = (int(rect.width()), int(rect.height()))
+
+            folder_service = getattr(self.viewmodel, "_psd_folder_service", None)
+            folder_path = getattr(folder_service, "folder_path", None) if folder_service else None
+            from application.services.exact_text_collision_service import collision_storage_root
+            if folder_path:
+                collision_root = collision_storage_root(folder_path)
+            else:
+                image_path = getattr(self.canvas, "current_image_path", None)
+                collision_root = collision_storage_root(Path(image_path).resolve().parent) if image_path else None
 
             self._form_text_worker = FormTextWorker(
                 [item.bubble_data for item in bubbles if hasattr(item, "bubble_data")],
                 self.preset_manager,
                 preset_name,
                 dpi=72.0,
+                document_size=document_size,
+                collision_root=collision_root,
             )
             self.top_controls.btn_form_text.setEnabled(False)
             self._show_status("Form Text: shaping and layout...", 0)
@@ -1186,6 +1371,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_form_text_finished(self, processed: int, bubbles: object, debug_lines: object):
         total = len(bubbles or [])
+        self.canvas.resume_tiles()
         self.top_controls.btn_form_text.setEnabled(True)
         self._form_text_worker = None
         self.viewmodel.apply_formed_bubbles(list(bubbles or []))
@@ -1203,6 +1389,7 @@ class MainWindowRefactored(QMainWindow):
         play_action_sound("form_text_done")
 
     def _on_form_text_error(self, error_msg: str):
+        self.canvas.resume_tiles()
         self.top_controls.btn_form_text.setEnabled(True)
         self._form_text_worker = None
         self._show_status("Form Text failed", 3000)
@@ -1301,6 +1488,8 @@ class MainWindowRefactored(QMainWindow):
     
     def _on_scan_started(self):
         """ViewModel уведомил о начале сканирования"""
+        if hasattr(self.canvas, "clear_deleted_bubble_tombstones"):
+            self.canvas.clear_deleted_bubble_tombstones()
         self.top_controls.set_scan_enabled(False)
         self.top_controls.set_scan_folder_enabled(False)
         self._scan_pulse.start()
@@ -1329,6 +1518,7 @@ class MainWindowRefactored(QMainWindow):
 
     def _on_export_finished(self, count: int):
         """Экспорт в PS завершён — звуковая обратная связь"""
+        self.canvas.resume_tiles()
         self._show_status(f"Export complete: {count} bubbles", 5000)
         play_action_sound("export_done")
 
@@ -1363,7 +1553,10 @@ class MainWindowRefactored(QMainWindow):
             )
             # ВАЖНО (Fix 0xC0000005): Используем хирургическое обновление вместо clear_bubbles_only.
             self.canvas.set_bubbles(bubbles)
-            
+            if self._pending_session_viewport_state:
+                self._apply_canvas_viewport_state(self._pending_session_viewport_state, restore_selection=True)
+                self._pending_session_viewport_state = None
+
             # Восстановить выделение после перерисовки
             if prev_selected_id is not None:
                 for item in self.canvas.current_bubbles:
@@ -1401,6 +1594,7 @@ class MainWindowRefactored(QMainWindow):
     
     def _on_error_occurred(self, error_msg: str):
         """ViewModel уведомил об общей ошибке"""
+        self.canvas.resume_tiles()
         self._show_status(error_msg, 5000)
         show_notification(self, "Error", error_msg, LEVEL_WARNING)
     

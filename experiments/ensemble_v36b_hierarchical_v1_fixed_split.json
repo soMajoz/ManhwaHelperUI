@@ -1,0 +1,50 @@
+{
+  "protocol": "alpha and threshold selected on alternating 8 pages; evaluated on the other 8",
+  "first": "E:\\PycharmProjects\\ManhwaHelperUI\\manhwa_models\\text_effects_psd_texture_v36b_argmax_control_resume_768\\best.pt",
+  "second": "E:\\PycharmProjects\\ManhwaHelperUI\\manhwa_models\\text_effects_hierarchical_convnext_v1_bw70_768\\best.pt",
+  "selected_calibration": {
+    "alpha_first": 0.2,
+    "threshold": 0.58,
+    "intersection": 564828,
+    "predicted": 618936,
+    "actual": 609079,
+    "union": 663187,
+    "iou": 0.8516873822918725,
+    "precision": 0.9125790065531816,
+    "recall": 0.9273476839621789
+  },
+  "selected_evaluation": {
+    "alpha_first": 0.2,
+    "threshold": 0.58,
+    "intersection": 418891,
+    "predicted": 495014,
+    "actual": 456240,
+    "union": 532363,
+    "iou": 0.7868522042290692,
+    "precision": 0.8462205109350442,
+    "recall": 0.9181373838330703
+  },
+  "first_only_evaluation": {
+    "alpha_first": 1.0,
+    "threshold": 0.5,
+    "intersection": 417626,
+    "predicted": 497167,
+    "actual": 456240,
+    "union": 535781,
+    "iou": 0.7794714631537886,
+    "precision": 0.8400115051883975,
+    "recall": 0.9153647203226372
+  },
+  "second_only_evaluation": {
+    "alpha_first": 0.0,
+    "threshold": 0.5,
+    "intersection": 420102,
+    "predicted": 529471,
+    "actual": 456240,
+    "union": 565609,
+    "iou": 0.7427427781382545,
+    "precision": 0.7934372231906941,
+    "recall": 0.9207916885849553
+  },
+  "delta_vs_best_single_evaluation": 0.007380741075280639
+}

@@ -49,21 +49,32 @@ class DeleteBubbleCommand(QUndoCommand):
         if self.item in self.view.current_bubbles:
             self.view.current_bubbles.remove(self.item)
 
-        # 2. Безопасно удаляем со сцены
-        # Сбрасываем визуальные состояния перед удалением
-        self.item.set_editing(False)
-        self.item.setSelected(False)
+        if hasattr(self.item, 'bubble_data') and hasattr(self.view, "_mark_bubble_deleted"):
+            self.view._mark_bubble_deleted(self.item.bubble_data.id)
 
+        # 2. Безопасно удаляем со сцены
         # Проверяем, что элемент вообще привязан к этой сцене; инвалидируем область до удаления
         if self.item.scene() is not None:
             try:
-                # FIX: используем boundingRect() а не rect() — boundingRect включает ширину пера (stroke),
-                # поэтому область инвалидации покрывает весь визуальный след элемента.
-                r = self.item.mapRectToScene(self.item.boundingRect())
-                self.view.scene.invalidate(r)
+                if hasattr(self.view, "invalidate_item_region"):
+                    self.view.invalidate_item_region(self.item, force_repaint=True)
+                else:
+                    r = self.item.mapRectToScene(self.item.boundingRect())
+                    self.view.scene.invalidate(r)
             except Exception:
                 pass
+            # Сбрасываем hover/label/effect после первой инвалидации: эффект мог выступать за rect.
+            if hasattr(self.view, "prepare_item_for_removal"):
+                self.view.prepare_item_for_removal(self.item)
+            else:
+                self.item.set_editing(False)
+                self.item.setSelected(False)
             self.view.scene.removeItem(self.item)
+            try:
+                if hasattr(self.view, "invalidate_item_region"):
+                    self.view.invalidate_item_region(self.item, force_repaint=True)
+            except Exception:
+                pass
             # FIX: scene.update() без аргументов принудительно перерисовывает весь viewport
             # (аналог FullViewportUpdate для одного кадра). Нужно при SmartViewportUpdate
             # чтобы Qt восстановил фон на месте удалённого элемента — иначе остаётся призрак.
@@ -93,11 +104,20 @@ class DeleteBubbleCommand(QUndoCommand):
         if self.item.scene() != self.view.scene:
             self.view.scene.addItem(self.item)
 
+        self.item.setVisible(True)
+
         if self.item not in self.view.current_bubbles:
             self.view.current_bubbles.append(self.item)
             
         if hasattr(self.item, 'bubble_data'):
+            if hasattr(self.view, "_unmark_bubble_deleted"):
+                self.view._unmark_bubble_deleted(self.item.bubble_data.id)
             self.view._bubble_items[self.item.bubble_data.id] = self.item
+            if hasattr(self.view, 'on_bubble_created_callback') and self.view.on_bubble_created_callback:
+                try:
+                    self.view.on_bubble_created_callback(self.item.bubble_data)
+                except Exception as e:
+                    print(f"[DeleteBubbleCommand] WARNING: restore callback failed: {e}")
 
         self.item.set_editing(False)
         self.item.setSelected(False)
@@ -149,6 +169,8 @@ class CreateBubbleCommand(QUndoCommand):
         self.item.setZValue(10)
         self.view.scene.addItem(self.item)
         self.view.current_bubbles.append(self.item)
+        if hasattr(self.view, "_unmark_bubble_deleted"):
+            self.view._unmark_bubble_deleted(new_id)
         self.view._bubble_items[new_id] = self.item
 
         if debug_log is not None:

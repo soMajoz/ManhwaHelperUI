@@ -12,12 +12,25 @@ import numpy as np
 import cv2
 import json
 import time
+import importlib.util
+from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 from dataclasses import dataclass, field
 
 
 try:
-    from legacy_loss_patch import patch_ultralytics_losses
+    try:
+        from legacy_loss_patch import patch_ultralytics_losses
+    except ImportError:
+        legacy_patch_path = Path(__file__).resolve().parents[1] / "musor_ot_neyronok" / "legacy_loss_patch.py"
+        if not legacy_patch_path.exists():
+            raise
+        spec = importlib.util.spec_from_file_location("legacy_loss_patch", legacy_patch_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Could not load {legacy_patch_path}")
+        legacy_patch_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(legacy_patch_module)
+        patch_ultralytics_losses = legacy_patch_module.patch_ultralytics_losses
     patch_ultralytics_losses()
 except Exception:
     pass
@@ -77,6 +90,7 @@ DNN_SUPERRES_AVAILABLE = _dnn_superres is not None
 
 
 MODEL_INPUT_SIZE = 640  # Максимальный размер модели, imgsz будет кратен 32
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _dlog(loc, msg, d, hid):
@@ -91,8 +105,10 @@ def _dlog(loc, msg, d, hid):
 class YOLOStyleDetectorConfig:
     """Настройки для калибровки детектора стилей (без перезапуска)."""
     gradient_threshold: float = 30.0  # Минимальная разница цветов для градиента
-    near_black_threshold: int = 30  # RGB < N -> округлить до #000000
-    near_white_threshold: int = 210  # RGB > N -> округлить до #FFFFFF
+    # Semantic masks contain far less background/AA leakage than the old
+    # detector, so conservative defaults preserve intentional dark/light greys.
+    near_black_threshold: int = 18  # RGB <= N -> округлить до #000000
+    near_white_threshold: int = 238  # RGB >= N -> округлить до #FFFFFF
     segment_conf: float = 0.05  # Confidence для YOLO-seg
     min_text_pixels: int = 20  # Минимум пикселей текста для анализа
     min_stroke_pixels: int = 10  # Минимум пикселей обводки
@@ -103,6 +119,15 @@ class YOLOStyleDetectorConfig:
     bg_color_threshold: float = 35.0  # Порог близости к фону (Евклидово расстояние в BGR)
     rescue_stroke: Dict[str, Any] = field(default_factory=lambda: {'enabled': True, 'dilation_iterations': 2, 'color_diff_threshold': 15.0})
     rescue_glow: Dict[str, Any] = field(default_factory=lambda: {'enabled': True})
+    semantic_enabled: bool = True
+    semantic_checkpoint: Optional[str] = None
+    semantic_min_text_pixels: int = 1
+    semantic_ellipsis_probability: float = 0.20
+    semantic_adjacent_color_delta: float = 8.0
+    semantic_min_color_share: float = 0.08
+    semantic_max_effect_width_px: float = 128.0
+    semantic_max_glow_size_px: float = 250.0
+    semantic_ring_connection_px: float = 8.0
 
 
 def _color_from_histogram_mode(pixels_bgr: np.ndarray, quantize: int = 16) -> np.ndarray:
@@ -150,7 +175,9 @@ class YOLOSegmentStyleDetector:
     """
 
 
-    DEFAULT_MODEL_PATH = r"C:\Users\1\PycharmProjects\ManhwaHelperUI\manhwa_models\manhwa_segment_v1_large.pt"
+    DEFAULT_MODEL_PATH = str(
+        PROJECT_ROOT / "manhwa_models" / "manhwa_segment_v1_large.pt"
+    )
     _debug_seg_counter: int = 0
 
 
@@ -160,12 +187,15 @@ class YOLOSegmentStyleDetector:
         self._model = None
         self._sr_model = None  # Super Resolution модель (lazy load)
         self._sr_scale = 0  # Текущий масштаб SR модели
+        self.unavailable_reason = ""
 
 
         if not YOLO_AVAILABLE:
+            self.unavailable_reason = "ultralytics is not installed"
             print("[YOLOStyleDetector] WARNING: ultralytics not installed.")
             return
         if not os.path.exists(self.model_path):
+            self.unavailable_reason = f"model not found: {self.model_path}"
             print(f"[YOLOStyleDetector] WARNING: Model not found: {self.model_path}")
             return
         try:
@@ -185,6 +215,7 @@ class YOLOSegmentStyleDetector:
             
             print(f"[YOLOStyleDetector] Loaded: {self.model_path}")
         except Exception as e:
+            self.unavailable_reason = str(e)
             print(f"[YOLOStyleDetector] Failed to load model: {e}")
 
 

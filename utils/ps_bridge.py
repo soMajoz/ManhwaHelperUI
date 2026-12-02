@@ -1,14 +1,40 @@
 import os
+import math
 import tempfile
 import win32com.client as win32
 from typing import Optional, Tuple
 import uuid
-from utils.text_utils import TextUtils
 
 try:
     import photoshop.api as ps
 except ImportError:
     ps = None
+
+
+def _escape_js_string(value: object, *, preserve_lines: bool = True) -> str:
+    """Escape a Python value for an ExtendScript double-quoted string."""
+    text = str(value or "")
+    text = text.replace("\\", "\\\\").replace('"', '\\"')
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return text.replace("\n", "\\r" if preserve_lines else " ")
+
+
+def _layer_name_from_text(text: object) -> str:
+    """Use visible bubble text as a stable, single-line Photoshop layer name."""
+    normalized = " ".join(str(text or "").split())
+    return (normalized or "empty text")[:240]
+
+
+def _bounded_effect_px(value: object, maximum: float) -> float:
+    """Keep untrusted style values within a Photoshop-safe pixel range."""
+    try:
+        parsed = float(value or 0.0)
+    except (TypeError, ValueError):
+        parsed = 0.0
+    if not math.isfinite(parsed):
+        parsed = 0.0
+    return max(0.0, min(float(maximum), parsed))
 
 
 class PhotoshopClient:
@@ -193,7 +219,7 @@ class PhotoshopClient:
             if bubble_data.stroke_enabled:
                 has_stroke = True
                 sc_r, sc_g, sc_b = self._hex_to_rgb(bubble_data.stroke_color)
-                s_size = float(bubble_data.stroke_width)
+                s_size = _bounded_effect_px(bubble_data.stroke_width, 128.0)
                 s_opacity = float(getattr(bubble_data, 'stroke_opacity', 100.0))
             elif preset_st:
                 has_stroke = True
@@ -204,6 +230,27 @@ class PhotoshopClient:
                 s_size = float(st_obj.size if hasattr(st_obj, 'size') else st_obj.get('size', 2))
                 s_opacity = float(st_obj.opacity if hasattr(st_obj, 'opacity') else st_obj.get('opacity', 100.0))
 
+            # SECOND / OUTER STROKE. Its stored width is only the visible
+            # outer-ring width; JSX converts it to a cumulative layer-effect
+            # size when the first stroke is also present.
+            has_double_stroke = bool(getattr(bubble_data, 'double_stroke_enabled', False))
+            ds_r, ds_g, ds_b = (0, 0, 0)
+            ds_size = 0.0
+            ds_opacity = 100.0
+            if has_double_stroke:
+                double_color = getattr(bubble_data, 'double_stroke_color', '#000000')
+                # Adjacent outlines with the same rendered color collapse into
+                # one physical contour and must never be exported as two.
+                if has_stroke and str(double_color).lstrip('#').lower() == str(bubble_data.stroke_color).lstrip('#').lower():
+                    has_double_stroke = False
+                else:
+                    ds_r, ds_g, ds_b = self._hex_to_rgb(double_color)
+                    ds_size = _bounded_effect_px(
+                        getattr(bubble_data, 'double_stroke_width', 0.0), 128.0,
+                    )
+                    ds_opacity = float(getattr(bubble_data, 'double_stroke_opacity', 100.0))
+                    has_double_stroke = ds_size > 0.0
+
             # GLOW
             has_glow = False
             gl_r, gl_g, gl_b = (255, 255, 255)
@@ -213,7 +260,9 @@ class PhotoshopClient:
             if bubble_data.glow_enabled:
                 has_glow = True
                 gl_r, gl_g, gl_b = self._hex_to_rgb(bubble_data.glow_color)
-                gl_size = float(bubble_data.glow_size if bubble_data.glow_size else 15)
+                gl_size = _bounded_effect_px(
+                    bubble_data.glow_size if bubble_data.glow_size else 15, 250.0,
+                )
                 gl_spread = float(getattr(bubble_data, 'glow_spread', 0))
                 gl_opacity = float(getattr(bubble_data, 'glow_opacity', 75.0))
 
@@ -309,6 +358,7 @@ class PhotoshopClient:
                 rect=(x, y, w, h),
                 group=group_name,
                 stroke=(has_stroke, s_size, sc_r, sc_g, sc_b, s_opacity) if has_stroke else None,
+                double_stroke=(has_double_stroke, ds_size, ds_r, ds_g, ds_b, ds_opacity) if has_double_stroke else None,
                 glow=(has_glow, gl_size, gl_spread, gl_r, gl_g, gl_b, gl_opacity) if has_glow else None,
                 grad=(has_grad, gr_angle, gr_blend_mode, gr_opacity, gr_reverse, gr_align, gr_scale, gr_type,
                       gr1_r, gr1_g, gr1_b, gr2_r, gr2_g, gr2_b) if has_grad else None,
@@ -322,9 +372,12 @@ class PhotoshopClient:
             print(f"[ERROR] Create layer failed: {e}")
 
     def _build_jsx_stringid(self, text, font, size, just, tc, rect, group,
-                            stroke=None, glow=None, grad=None, typo=None) -> str:
+                            stroke=None, double_stroke=None, glow=None, grad=None, typo=None) -> str:
 
-        safe_text = text.replace('"', '\\"').replace('\n', '\\r')
+        safe_text = _escape_js_string(text, preserve_lines=True)
+        safe_layer_name = _escape_js_string(_layer_name_from_text(text), preserve_lines=False)
+        safe_font = _escape_js_string(font, preserve_lines=False)
+        safe_group = _escape_js_string(group, preserve_lines=False)
         j_map = {"left": "Justification.LEFT", "center": "Justification.CENTER",
                  "right": "Justification.RIGHT", "justify": "Justification.CENTERJUSTIFIED"}
         js_just = j_map.get(just, "Justification.CENTER")
@@ -349,8 +402,6 @@ class PhotoshopClient:
         else:
             print(f"[PS DEBUG] Mapped '{aa_method}' -> {js_aa}", flush=True)
 
-        safe_text = TextUtils.sanitize_safe_text(safe_text)
-        layer_name = safe_text
         tc_r, tc_g, tc_b = tc
         x, y, w, h = rect
 
@@ -358,13 +409,19 @@ class PhotoshopClient:
         
         # Распаковка эффектов (только если заданы)
         has_stroke = stroke is not None
+        has_double_stroke = double_stroke is not None
         has_glow = glow is not None
         has_grad = grad is not None
         
         if has_stroke:
             _, s_sz, s_r, s_g, s_b, s_opac = stroke
+            s_sz = _bounded_effect_px(s_sz, 128.0)
+        if has_double_stroke:
+            _, ds_sz, ds_r, ds_g, ds_b, ds_opac = double_stroke
+            ds_sz = _bounded_effect_px(ds_sz, 128.0)
         if has_glow:
             _, gl_sz, gl_spr, gl_r, gl_g, gl_b, gl_opac = glow
+            gl_sz = _bounded_effect_px(gl_sz, 250.0)
         if has_grad:
             _, gr_ang, gr_blend, gr_opac, gr_rev, gr_align_val, gr_scl, gr_tp, g1_r, g1_g, g1_b, g2_r, g2_g, g2_b = grad
 
@@ -396,6 +453,12 @@ class PhotoshopClient:
         # Добавляем переменные для эффектов только если они нужны
         if has_stroke:
             jsx_vars.append(f"    var stroke_px = {f(s_sz)};")
+        if has_double_stroke:
+            jsx_vars.append(f"    var double_stroke_px = {f(ds_sz)};")
+            if has_stroke:
+                jsx_vars.append(
+                    "    var outer_stroke_px = Math.min(256.0, stroke_px + double_stroke_px);"
+                )
         if has_glow:
             jsx_vars.append(f"    var blur_px = {f(gl_sz)};")
         if typo.get('baseline_shift') is not None:
@@ -408,12 +471,13 @@ class PhotoshopClient:
         # Создание слоя и базовые настройки
         jsx_base = f"""
             var targetGroup;
-            try {{ targetGroup = doc.layerSets.getByName("{group}"); }} 
-            catch(e) {{ targetGroup = doc.layerSets.add(); targetGroup.name = "{group}"; }}
+            try {{ targetGroup = doc.layerSets.getByName("{safe_group}"); }}
+            catch(e) {{ targetGroup = doc.layerSets.add(); targetGroup.name = "{safe_group}"; }}
 
             var layer = targetGroup.artLayers.add();
             layer.kind = LayerKind.TEXT;
-            layer.name = "{layer_name}";
+            layer.name = "{safe_layer_name}";
+            var createdLayerId = layer.id;
             var ti = layer.textItem;
             ti.kind = TextType.PARAGRAPHTEXT;
 
@@ -424,7 +488,7 @@ class PhotoshopClient:
 
             // Текст и шрифт
             ti.contents = "{safe_text}";
-            try {{ ti.font = "{font}"; }} catch(e) {{ alert("Font Error: " + e); }}
+            try {{ ti.font = "{safe_font}"; }} catch(e) {{ alert("Font Error: " + e); }}
 
             // Размер и выравнивание
             ti.size = new UnitValue(size_pt, "pt");
@@ -516,7 +580,7 @@ class PhotoshopClient:
         jsx_select = f"""
             var dSel = new ActionDescriptor();
             var rSel = new ActionReference();
-            rSel.putName(stringIDToTypeID("layer"), "{layer_name}");
+            rSel.putIdentifier(stringIDToTypeID("layer"), createdLayerId);
             dSel.putReference(stringIDToTypeID("null"), rSel);
             dSel.putBoolean(stringIDToTypeID("makeVisible"), false);
             executeAction(stringIDToTypeID("select"), dSel, DialogModes.NO);
@@ -524,11 +588,45 @@ class PhotoshopClient:
         
         # БЛОК: Эффекты (только если хоть один эффект задан)
         jsx_effects = ""
-        if has_stroke or has_glow or has_grad:
+        if has_stroke or has_double_stroke or has_glow or has_grad:
             effects_parts = []
             
             # Stroke (обводка)
-            if has_stroke:
+            if has_stroke and has_double_stroke:
+                effects_parts.append(f"""
+                    // === DOUBLE STROKE (outer first, inner above it) ===
+                    var strokeList = new ActionList();
+
+                    var outerStroke = new ActionDescriptor();
+                    outerStroke.putBoolean(stringIDToTypeID("enabled"), true);
+                    outerStroke.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+                    outerStroke.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+                    outerStroke.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                    outerStroke.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {ds_opac});
+                    outerStroke.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), outer_stroke_px);
+                    var outerStrokeColor = new ActionDescriptor();
+                    outerStrokeColor.putDouble(stringIDToTypeID("red"), {ds_r});
+                    outerStrokeColor.putDouble(stringIDToTypeID("green"), {ds_g});
+                    outerStrokeColor.putDouble(stringIDToTypeID("blue"), {ds_b});
+                    outerStroke.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), outerStrokeColor);
+                    strokeList.putObject(stringIDToTypeID("frameFX"), outerStroke);
+
+                    var innerStroke = new ActionDescriptor();
+                    innerStroke.putBoolean(stringIDToTypeID("enabled"), true);
+                    innerStroke.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+                    innerStroke.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+                    innerStroke.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                    innerStroke.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {s_opac});
+                    innerStroke.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), stroke_px);
+                    var innerStrokeColor = new ActionDescriptor();
+                    innerStrokeColor.putDouble(stringIDToTypeID("red"), {s_r});
+                    innerStrokeColor.putDouble(stringIDToTypeID("green"), {s_g});
+                    innerStrokeColor.putDouble(stringIDToTypeID("blue"), {s_b});
+                    innerStroke.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), innerStrokeColor);
+                    strokeList.putObject(stringIDToTypeID("frameFX"), innerStroke);
+                    fx.putList(stringIDToTypeID("frameFXMulti"), strokeList);
+                """)
+            elif has_stroke:
                 effects_parts.append(f"""
                     // === STROKE (Обводка) ===
                     var s = new ActionDescriptor();
@@ -544,6 +642,23 @@ class PhotoshopClient:
                     sc.putDouble(stringIDToTypeID("blue"), {s_b});
                     s.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), sc);
                     fx.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), s);
+                """)
+            elif has_double_stroke:
+                effects_parts.append(f"""
+                    // A second stroke without a first is exported as one stroke.
+                    var s2 = new ActionDescriptor();
+                    s2.putBoolean(stringIDToTypeID("enabled"), true);
+                    s2.putEnumerated(stringIDToTypeID("style"), stringIDToTypeID("frameStyle"), stringIDToTypeID("outsetFrame"));
+                    s2.putEnumerated(stringIDToTypeID("paintType"), stringIDToTypeID("frameFill"), stringIDToTypeID("solidColor"));
+                    s2.putEnumerated(stringIDToTypeID("mode"), stringIDToTypeID("blendMode"), stringIDToTypeID("normal"));
+                    s2.putUnitDouble(stringIDToTypeID("opacity"), stringIDToTypeID("percentUnit"), {ds_opac});
+                    s2.putUnitDouble(stringIDToTypeID("size"), stringIDToTypeID("pixelsUnit"), double_stroke_px);
+                    var sc2 = new ActionDescriptor();
+                    sc2.putDouble(stringIDToTypeID("red"), {ds_r});
+                    sc2.putDouble(stringIDToTypeID("green"), {ds_g});
+                    sc2.putDouble(stringIDToTypeID("blue"), {ds_b});
+                    s2.putObject(stringIDToTypeID("color"), stringIDToTypeID("RGBColor"), sc2);
+                    fx.putObject(stringIDToTypeID("frameFX"), stringIDToTypeID("frameFX"), s2);
                 """)
             
             # Glow (свечение)

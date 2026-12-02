@@ -8,12 +8,16 @@ class _DummyService:
 class _RecordingService:
     def __init__(self):
         self.seen_bubbles = []
+        self.load_calls = 0
+        self.seen_tile_manager = None
 
     def load_image_bgr(self, image_path):
+        self.load_calls += 1
         return None
 
-    def build_mask_for_bubble(self, image_path, bubble, settings, image_bgr=None):
+    def build_mask_for_bubble(self, image_path, bubble, settings, image_bgr=None, tile_manager=None):
         self.seen_bubbles.append(bubble)
+        self.seen_tile_manager = tile_manager
         return {
             "id": bubble.id,
             "outer_polygon": [],
@@ -66,3 +70,27 @@ def test_bubble_mask_worker_uses_snapshots_instead_of_live_bubble_objects():
 
     assert service.seen_bubbles[0] is not bubble
     assert service.seen_bubbles[0].x == 10
+
+
+def test_bubble_mask_worker_skips_full_decode_when_tile_manager_available():
+    bubble = type(
+        "Bubble",
+        (),
+        {
+            "id": 8,
+            "class_id": 0,
+            "class_name": "speech",
+            "x": 10,
+            "y": 20,
+            "w": 30,
+            "h": 40,
+        },
+    )()
+    service = _RecordingService()
+    tile_manager = object()
+    worker = BubbleMaskWorker(service, "huge_combined.png", [bubble], None, tile_manager=tile_manager)
+
+    worker.run()
+
+    assert service.load_calls == 0
+    assert service.seen_tile_manager is tile_manager

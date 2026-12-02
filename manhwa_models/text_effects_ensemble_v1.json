@@ -1,0 +1,15 @@
+{
+  "architecture": "foreground_logit_ensemble_v1",
+  "first_checkpoint": "E:\\PycharmProjects\\ManhwaHelperUI\\manhwa_models\\text_effects_psd_texture_v36b_argmax_control_resume_768\\best.pt",
+  "second_checkpoint": "E:\\PycharmProjects\\ManhwaHelperUI\\manhwa_models\\text_effects_hierarchical_convnext_v1_bw70_768\\best.pt",
+  "conditional_checkpoint": "E:\\PycharmProjects\\ManhwaHelperUI\\manhwa_models\\text_effects_hierarchical_convnext_v2_sam_border_768\\best_effects.pt",
+  "alpha_first": 0.2,
+  "threshold": 0.58,
+  "conditional_classes_from": "conditional_checkpoint",
+  "selection_protocol": "alpha and threshold selected on alternating fixed holdout pages; evaluated on disjoint fixed pages before external evaluation",
+  "fixed_binary_iou": 0.8228171134624231,
+  "fixed_negative_false_positive_rate": 0.003689060485877767,
+  "fixed_native_mean_effect_iou": 0.6863314141276452,
+  "external_plain_binary_iou": 0.9463399997739377,
+  "external_plain_text_iou": 0.9900397528322057
+}

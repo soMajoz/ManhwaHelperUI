@@ -13,6 +13,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, QSettings, QTimer, QMutex
 from utils.types_struct import BubbleData
 from application.services import DetectionService, OCRService, ExportService
 from application.services.psd_folder_service import PSDFolderService
+from application.services.folder_session_store import FolderSessionStore
 from application.services.export_psd_folder_service import ExportPSDFolderService
 from core.repositories import InMemoryBubbleRepository
 from utils.redakt_manager import RedaktManager
@@ -117,6 +118,7 @@ class MainViewModel(QObject):
         self._app_mode: AppMode = AppMode.PS_CONNECTED
         self._psd_folder_service: Optional[PSDFolderService] = None
         self._export_psd_folder_service: Optional[ExportPSDFolderService] = None
+        self._folder_session_store: Optional[FolderSessionStore] = None
         self._psd_combined_image_path: Optional[str] = None
         self._psd_folder_output_dir: Optional[str] = None
         self._export_psd_debug_txt_enabled = True
@@ -160,6 +162,14 @@ class MainViewModel(QObject):
         self._bubbles_update_timer.setInterval(50) # 50ms pulse for near-instant responsiveness
         self._bubbles_update_timer.setSingleShot(True)
         self._bubbles_update_timer.timeout.connect(self._on_bubbles_update_timeout)
+        self._session_autosave_timer = QTimer(self)
+        self._session_autosave_timer.setInterval(1000)
+        self._session_autosave_timer.setSingleShot(True)
+        self._session_autosave_timer.timeout.connect(lambda: self.save_current_session(autosave=True))
+        self._viewport_state_provider = None
+        self._restored_viewport_state = {}
+        self.redakt_lines_changed.connect(self._schedule_session_autosave)
+        self.bubbles_changed.connect(lambda _: self._schedule_session_autosave())
 
         # Restore saved state
         self._restore_state()
@@ -293,9 +303,10 @@ class MainViewModel(QObject):
 
         # Очистить предыдущую сессию
         if self._psd_folder_service:
-            self._psd_folder_service.cleanup()
+            self.close_current_session(autosave=True)
 
         self._psd_folder_service = PSDFolderService()
+        self._folder_session_store = FolderSessionStore(folder_path)
         self._export_psd_folder_service = ExportPSDFolderService(
             self._psd_folder_service,
             write_debug_txt=self._export_psd_debug_txt_enabled,
@@ -322,11 +333,20 @@ class MainViewModel(QObject):
         self._psd_combined_image_path = combined_png_path
         self._current_image_path = combined_png_path
         self.is_loading = False
+        restored_count = self._restore_folder_session_if_valid()
         pages_count = len(self._psd_folder_service.pages) if self._psd_folder_service else 0
-        self.status_message.emit(
-            f"PSD folder loaded: {pages_count} pages. Press Scan to detect bubbles."
-        )
+        if restored_count:
+            self.status_message.emit(
+                f"PSD folder loaded: {pages_count} pages. Restored {restored_count} saved bubbles."
+            )
+        else:
+            self.status_message.emit(
+                f"PSD folder loaded: {pages_count} pages. Press Scan to detect bubbles."
+            )
         self.psd_folder_load_finished.emit(combined_png_path)
+        if restored_count:
+            self.bubbles_changed.emit(self._repository.get_all())
+            self.redakt_lines_changed.emit()
 
     def _on_psd_folder_load_error(self, error_msg: str) -> None:
         """Ошибка загрузки папки PSD."""
@@ -362,6 +382,7 @@ class MainViewModel(QObject):
 
         preset_name = self._settings.value("preset_style", "") or None
 
+        self.save_current_session(autosave=True)
         self.is_loading = True
         self.status_message.emit(f"Exporting {len(bubbles)} bubbles to PSD files (via Photoshop)...")
 
@@ -383,6 +404,7 @@ class MainViewModel(QObject):
     def _on_psd_folder_export_finished(self, count: int) -> None:
         self.is_loading = False
         self.status_message.emit(f"PSD export complete: {count} bubbles written to original PSD files.")
+        self.save_current_session(autosave=True)
         self.psd_folder_export_finished.emit(count)
 
     def _on_psd_folder_export_error(self, error_msg: str) -> None:
@@ -418,6 +440,7 @@ class MainViewModel(QObject):
         # Emit результаты детекции сразу
         self.bubbles_changed.emit(bubbles)
         self.scan_finished.emit(bubbles)
+        self._schedule_session_autosave()
         
         # Run OCR on detected bubbles (в фоне)
         if bubbles:
@@ -597,10 +620,22 @@ class MainViewModel(QObject):
         - PS_CONNECTED: экспорт в открытый Photoshop
         - PSD_FOLDER:   экспорт в PSD-файлы на диске
         """
-        if self._app_mode == AppMode.PSD_FOLDER:
+        if self._should_use_psd_folder_export():
             self.export_to_psd_folder(bubble_ids=bubble_ids)
             return
         self.export_to_photoshop(bubble_ids=bubble_ids)
+
+    def _should_use_psd_folder_export(self) -> bool:
+        """Prefer PSD-folder export whenever a folder page map is loaded.
+
+        The mode button is UI state; the page map is the data contract. If they
+        ever desync, sending global stitched-page coordinates to the regular
+        Photoshop export places text far outside the intended PSD page.
+        """
+        if self._app_mode == AppMode.PSD_FOLDER:
+            return True
+        service = getattr(self, "_psd_folder_service", None)
+        return bool(service is not None and getattr(service, "pages", None))
     
     def export_to_photoshop(self, bubble_ids: Optional[List[int]] = None) -> int:
         """
@@ -608,6 +643,9 @@ class MainViewModel(QObject):
         ВАЖНО: Выполняется в главном потоке, т.к. Photoshop COM (win32com) требует STA
         и вызов DoJavaScript из worker-потока приводит к крашу 0xC0000409.
         """
+        if self._should_use_psd_folder_export():
+            self.export_to_psd_folder(bubble_ids=bubble_ids)
+            return 0
         if self._any_worker_active():
             self.error_occurred.emit("Another operation is in progress. Please wait.")
             return 0
@@ -686,12 +724,14 @@ class MainViewModel(QObject):
     def add_bubble(self, bubble: BubbleData) -> None:
         """Добавить новый bubble (вызывается из canvas при создании)."""
         self._repository.add(bubble)
+        self._schedule_session_autosave()
         # НЕ эмитим bubbles_changed — canvas уже добавил элемент (иначе set_bubbles перезапишет canvas)
     
     def update_bubble(self, bubble: BubbleData) -> None:
         """Обновить существующий bubble"""
         self._repository.update(bubble)
         self.bubbles_changed.emit(self.bubbles)
+        self._schedule_session_autosave()
     
     def sync_bubbles_from_canvas(self, canvas_bubbles: list) -> None:
         """
@@ -753,6 +793,8 @@ class MainViewModel(QObject):
                 except Exception as e:
                     print(f"[Sync] Skip add bubble {bid}: {e}")
         print(f"[MainViewModel] Synced {len(updates)} bubbles (added={added}, updated={updated})")
+        if added or updated:
+            self._schedule_session_autosave()
     
     def set_bubble_text(self, bubble_id: int, text: str) -> None:
         """Задать текст бабла (ручная правка / ввод с ПКМ)."""
@@ -766,6 +808,7 @@ class MainViewModel(QObject):
              bubble.original_text = bubble.text_content
              
         self._repository.update(bubble)
+        self._schedule_session_autosave()
         # Не эмитим bubbles_changed — данные те же объекты, что и на канвасе; панель редакта обновит главное окно при необходимости
 
     def remove_bubble(self, bubble_id: int) -> None:
@@ -786,6 +829,7 @@ class MainViewModel(QObject):
                 if line.get("matched_bubble_id") == bubble_id:
                     line["used"] = False
                     line["matched_bubble_id"] = None
+        self._schedule_session_autosave()
         # НЕ эмитим bubbles_changed — canvas уже удалил элемент. Иначе set_bubbles перезапишет
         # canvas списком из repo и удалит пользовательские пузыри (которые только на canvas).
 
@@ -1674,7 +1718,103 @@ class MainViewModel(QObject):
             print(f"[ViewModel] Error in redakt error callback: {e}")
     
     # === PERSISTENCE ===
-    
+
+    def save_current_session(self, autosave: bool = False) -> None:
+        """Persist current PSD folder work as a sidecar session."""
+        if not self._folder_session_store or not self._psd_folder_service:
+            return
+        try:
+            tile_manifest = getattr(self._psd_folder_service, "tile_manifest_path", "") or ""
+            canvas_size = (0, 0)
+            if self._psd_folder_service.tile_manager is not None:
+                canvas_size = (
+                    self._psd_folder_service.tile_manager.width,
+                    self._psd_folder_service.tile_manager.height,
+                )
+            viewport_state = {}
+            if self._viewport_state_provider is not None:
+                try:
+                    viewport_state = self._viewport_state_provider() or {}
+                except Exception:
+                    viewport_state = {}
+            self._folder_session_store.save(
+                bubbles=self._repository.get_all(),
+                redakt_lines=getattr(self._redakt_manager, "lines", []),
+                canvas_size=canvas_size,
+                tile_manifest=tile_manifest,
+                viewport_state=viewport_state,
+                preset_name=str(self._settings.value("preset_style", "") or ""),
+                processed_flags={
+                    "clean_bugs_executed": self._clean_bugs_executed,
+                    "style_detection_executed": self._style_detection_executed,
+                },
+                autosave=autosave,
+            )
+        except Exception as e:
+            print(f"[ViewModel] Session save failed: {e}")
+
+    def _schedule_session_autosave(self) -> None:
+        if self._folder_session_store is not None:
+            self._session_autosave_timer.start()
+
+    def _restore_folder_session_if_valid(self) -> int:
+        if not self._folder_session_store:
+            return 0
+        self._restored_viewport_state = {}
+        session = self._folder_session_store.load(prefer_autosave=True)
+        if not session:
+            return 0
+        sources_valid = self._folder_session_store.is_valid_for_sources(session)
+        if not sources_valid:
+            canvas_size = (0, 0)
+            if self._psd_folder_service and self._psd_folder_service.tile_manager is not None:
+                canvas_size = (
+                    self._psd_folder_service.tile_manager.width,
+                    self._psd_folder_service.tile_manager.height,
+                )
+            if not self._folder_session_store.can_restore_with_changed_sources(session, canvas_size):
+                return 0
+            self.status_message.emit("Autosave restored despite changed PSD timestamps; canvas size matches.")
+        try:
+            self._repository.clear()
+            restored = 0
+            for item in session.get("bubbles", []):
+                bubble = BubbleData.from_dict(item)
+                self._repository.add(bubble)
+                restored += 1
+            if isinstance(session.get("redakt_lines"), list):
+                self._redakt_manager.lines = session["redakt_lines"]
+            self._restored_viewport_state = dict(session.get("viewport_state") or {})
+            return restored
+        except Exception as e:
+            print(f"[ViewModel] Session restore failed: {e}")
+            self._repository.clear()
+            self._restored_viewport_state = {}
+            return 0
+
+    def get_restored_viewport_state(self) -> dict:
+        return dict(self._restored_viewport_state or {})
+
+    def close_current_session(self, autosave: bool = True) -> None:
+        """Close the current PSD folder session and reset owned state."""
+        if autosave:
+            self.save_current_session(autosave=True)
+        self._session_autosave_timer.stop()
+        self._cancel_all_workers()
+        self._repository.clear()
+        self._redakt_manager.clear()
+        if self._psd_folder_service:
+            self._psd_folder_service.cleanup()
+        self._psd_folder_service = None
+        self._export_psd_folder_service = None
+        self._folder_session_store = None
+        self._psd_combined_image_path = None
+        self._psd_folder_output_dir = None
+        self._current_image_path = None
+        self._clean_bugs_executed = False
+        self._style_detection_executed = False
+        self._restored_viewport_state = {}
+
     def _save_state(self) -> None:
         """Сохранить состояние в QSettings"""
         self._settings.setValue("current_page", self._current_page)

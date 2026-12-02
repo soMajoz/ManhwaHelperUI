@@ -1,0 +1,29 @@
+[
+  {
+    "epoch": 1,
+    "train_loss": 0.12049609363012673,
+    "val_loss": 0.1966879049404746,
+    "val_mean_iou": 0.6731747670318081,
+    "val_binary_iou": 0.8153392098747281,
+    "padded_val_mean_iou": 0.6462037909140603,
+    "padded_val_binary_iou": 0.808345543176359
+  },
+  {
+    "epoch": 2,
+    "train_loss": 0.11671262178360353,
+    "val_loss": 0.19582270345251476,
+    "val_mean_iou": 0.6738241317049614,
+    "val_binary_iou": 0.8164735652112791,
+    "padded_val_mean_iou": 0.6468362421044588,
+    "padded_val_binary_iou": 0.8094680300400665
+  },
+  {
+    "epoch": 3,
+    "train_loss": 0.11659841302836464,
+    "val_loss": 0.19580195693387872,
+    "val_mean_iou": 0.6739072766769204,
+    "val_binary_iou": 0.8166390520660742,
+    "padded_val_mean_iou": 0.6469130699209608,
+    "padded_val_binary_iou": 0.8096488093478886
+  }
+]
